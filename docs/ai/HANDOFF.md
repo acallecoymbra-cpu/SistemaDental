@@ -1,34 +1,43 @@
 # HANDOFF — continuidad
 
-**as_of_sha:** `380478248a5d9afb1bd735a68592a1ee60174774` · **Fecha:** 2026-11-25 14:15 (America/La_Paz) · **Procedencia:** Claude Code, repositorio local y GitHub verificados; validaciones ejecutadas localmente y en la CI.
+**as_of_sha:** `8ce8aa8` (rama `feat/reservas-agenda-historia-clinica`, igual en el fork y en PR #1 al 2026-11-30; cambios sin versionar) · **Fecha:** 2026-12-02 18:40 (America/La_Paz) · **Procedencia:** Claude Code, repositorio local y `git ls-remote` de `origin`/`upstream`; validaciones completas ejecutadas localmente (ver `STATUS.md`); estado del PR y CI NO VERIFICADO (`gh` no instalado).
 
 ## Resumen de continuidad (≤25 líneas)
 
 - Proyecto: Renovando Sonrisas / Sistema Dental.
-- Estado: **base B-01…B-06 terminada** en `main` (`3804782`), CI verde con 3 trabajos, `main` protegida con 3 checks obligatorios.
-- Reparto aprobado: tareas T-01…T-18 por la alumna (`docs/PLAN-IMPLEMENTACION.md`), copiando el molde de tratamientos (`docs/GUIA-MOLDE-MODULO.md`). Cierre C-01…C-04 por el propietario.
-- Requisitos: Word v4.2 modificado por las respuestas del cliente (`docs/VALIDACION-REQUISITOS.md` §6–§6.3).
-- Validaciones: ver `STATUS.md`.
-- README reescrito como guía paso a paso para levantar el proyecto (para la alumna); `.env.example` con las variables nuevas. Push autorizado. DEPLOY: sin autorización.
+- `main` (`origin` y `upstream`): `8402a8f`. **PR #1** hacia `upstream/main` apunta a `8ce8aa8` (T-01…T-18 salvo T-16, V-26/V-27/V-28, límite RF-09 compartido, confirmación concurrente, dirección del consultorio, reserva paso a paso y página de la reserva).
+- **Sin versionar:** el pago pasa a `/reserva/[id]` (sobrevive a recargar o cerrar la pestaña; `GET /appointments/:id` agrega `payment` mientras espera el pago). Integración 290/290, E2E 97 + 1 omitida, unitarias, lint, typecheck, prettier y build en verde.
+- **Sin versionar (2026-12-02):** T-16, historia clínica con odontograma por caras (`clinical_version.chart`, migración `1765500000000`), y paleta/logo/animaciones. Integración 295/295, E2E 97 + 1 omitida (2.ª corrida; la 1.ª falló sin lista conservada, ver STATUS).
+- V-26/V-27/V-28 son **PROPUESTA** hasta que el propietario confirme (`VALIDACION-REQUISITOS.md` §6.4).
+- Pendientes: lista Sí/No de la anamnesis (V-31), proveedor de correo, confirmación de V-26/V-27 y revisión del PR #1.
+- STAGE/COMMIT/PUSH del pago en `/reserva/[id]`: pendientes de autorización. DEPLOY: no autorizado.
 
-## Última sesión (2026-11-25)
+## Última sesión (2026-11-30)
 
-1. B-01…B-06 versionadas y subidas a `main` con autorización del propietario (commits en `STATUS.md`).
-2. Protección de `main` creada y luego ampliada con `e2e (Playwright)`.
-3. Corrección: `AUDIT_IP_SALT` vacía ya no impide arrancar fuera de producción.
-4. `.env` local del propietario verificado de forma indirecta (ver `STATUS.md`).
-5. `pnpm dev` corregido: la API ahora arranca con `nest start --watch`; probado por el propietario.
-6. Guía local del propietario: `C:\Users\aliva\Documents\Claude-Docs\SistemaDental\Guia-monorepo-desde-cero.md` (secciones 0–20).
+1. Re-verificado Git: `05308de` versionado y subido por la desarrolladora; PR #1 existe en `upstream`.
+2. Dirección del consultorio con TDD: migración, contratos, API (pública y panel, auditada), Configuración, regla del chat; pruebas unitarias, de integración y E2E.
+3. Base de desarrollo migrada y dirección real cargada solo en local.
+4. STATUS, HANDOFF, `DATA-MODEL.md` y `MODULE.md` de clínica actualizados.
+5. Reserva paso a paso (por partes revisables): ruta de días + selector; asistente; ruta `GET /appointments/:id` + página `/reserva/[id]` con `.ics`, Google Calendar, Llamar y Cómo llegar; pruebas (integración, unitarias web y E2E de reserva, pago y página). `MODULE.md` de citas y disponibilidad actualizados. Sin cambios de base de datos.
+6. V-28: casilla «Es menor de edad» y datos del apoderado en el panel, con pruebas de integración y E2E; base de desarrollo migrada.
+7. Pago en `/reserva/[id]` para que una pestaña cerrada o recargada no pierda la reserva (prueba E2E de recarga).
+
+## Sesión 2026-12-02
+
+1. Paleta medida del logo (solo modo claro), logo en la cabecera, ícono y animaciones en `/reservar`.
+2. T-16: contratos (`odontogram.ts`, pruebas), migración con prueba, DTO/servicio, pantalla nueva (`ClinicalHistoryPanel.tsx`, `clinical/Odontogram.tsx`, `clinical.module.css`) y E2E reescrita; docs (§6.5 de validación, ODONTOGRAMA-T16, DATA-MODEL, ADR-009, plan, MODULE).
+3. Cuando llegue la lista Sí/No: completar `ANAMNESIS_QUESTIONS` en `packages/contracts/src/odontogram.ts` con claves estables (no cambiar claves ya usadas) y agregar pruebas.
 
 ## Notas de entorno
 
-- Node 20 es el global (nvm-windows); las validaciones usan Node 24.22.3 anteponiendo su carpeta al `PATH`. A mano: `nvm use 24`.
-- Docker Desktop puede cerrarse; antes de trabajar: abrirlo y `pnpm db:up`. Bases: `sistema_dental`, `sistema_dental_test`, `sistema_dental_e2e`.
-- Los archivos `.env*` están bloqueados para Claude Code: las variables nuevas las agrega el propietario.
-- El correo de la alumna no se guarda en el repositorio (público).
+- `nvm use 24` antes de cualquier comando; `pnpm` vía `corepack pnpm`. Tras reiniciar: `pnpm db:up`, `pnpm db:migrate`, `pnpm dev`.
+- E2E usa puertos 3100/3101 y la base `sistema_dental_e2e` (se recrea en cada corrida).
+- Los archivos `.env*` no los lee Claude Code.
+- Repositorio público: nunca datos reales (QR bancario, WhatsApp o dirección reales, pacientes), secretos ni el Word de requisitos en código o pruebas. El QR local vive en `apps/web/public/local/` (ignorado).
 
 ## Punto exacto de reanudación
 
-1. Re-verificar Git (no asumir que sigue en `3804782`).
-2. Invitar a la alumna (`gh api -X PUT repos/acallecoymbra-cpu/SistemaDental/collaborators/<usuario> -f permission=push`) cuando el propietario dé su usuario.
-3. Revisar los Pull Requests de T-01 en adelante contra `docs/GUIA-MOLDE-MODULO.md` y la tarjeta de cada tarea.
+1. Re-verificar Git y el estado del PR #1 (CI y revisión) en GitHub.
+2. Con autorización: STAGE, COMMIT y PUSH de la dirección del consultorio y de la reserva paso a paso (se suman al PR #1).
+3. Esperar la lista Sí/No de la anamnesis, las respuestas abiertas de `docs/ODONTOGRAMA-T16.md` §9, el proveedor de correo y la confirmación de V-26/V-27/V-28.
+4. Con autorización separada: STAGE, COMMIT y PUSH del trabajo sin versionar.

@@ -22,7 +22,8 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 
 ### `patient` — datos de contacto (RF-03/04/08/22/23)
 
-- `id uuid PK`; `full_name varchar NOT NULL`; `normalized_name varchar NOT NULL`; `phone varchar NOT NULL`; `email varchar?`; `birth_date date?` (obligatoria al registrarse por la web, V-02); `is_minor boolean DEFAULT false` (etiqueta de menor, V-18); `guardian_phone varchar?` (obligatorio si `is_minor`; identifica al menor en CU-03, V-18); `origin enum('web','dentist')`; `created_at timestamptz`; `updated_at timestamptz`; `updated_by uuid FK dentist_user?`.
+- **Implementada** (T-05) y ampliada por `PatientNamePartsCiPhoneCountry1765200000000` (V-26/V-27, PROPUESTA): `given_names varchar(80)`, `first_surname varchar(60)`, `second_surname varchar(60)?`, claves `first_given_name_key`, `given_names_key`, `first_surname_key`, `second_surname_key?` (`^[a-z]+$`), `phone_country_code` y `guardian_phone_country_code` (591, 54, 55, 56, 51, 595, 1, 34), `ci varchar(20)?` (`^[0-9A-Z-]{4,20}$`, único parcial `patient_ci_uq`). `phone`/`guardian_phone` guardan el número nacional (Bolivia 8 dígitos; resto 6–14). `full_name` (varchar 210) es el nombre para mostrar armado con las partes. `guardian_name varchar(120)?` y `guardian_ci varchar(20)?` (`^[0-9A-Z-]{4,20}$`), migración `AddPatientGuardianIdentity1765400000000` (V-28, PROPUESTA): el panel los exige para un menor; sin fecha de nacimiento, `is_minor` lo fija la casilla del panel. Unicidad: índice `patient_identity_uq` (claves de nombre + país + celular) en lugar de `UNIQUE(normalized_name, phone)`; índices de búsqueda `(first_surname_key, phone_country_code, phone)` y el equivalente del apoderado.
+- Columnas originales: `id uuid PK`; `full_name varchar NOT NULL`; `normalized_name varchar NOT NULL`; `phone varchar NOT NULL`; `email varchar?`; `birth_date date?` (obligatoria al registrarse por la web, V-02); `is_minor boolean DEFAULT false` (etiqueta de menor, V-18); `guardian_phone varchar?` (obligatorio si `is_minor`; identifica al menor en CU-03, V-18); `origin enum('web','dentist')`; `created_at timestamptz`; `updated_at timestamptz`; `updated_by uuid FK dentist_user?`.
 - `UNIQUE(normalized_name, phone)`; índice por `phone`, búsqueda indexada por nombre normalizado. Normalización y formato de celular deben ser deterministas. **El correo es obligatorio durante CU-01, opcional en CU-12** (V-03). Mismo celular con distinto nombre = pacientes distintos (V-02). `CHECK (NOT is_minor OR guardian_phone IS NOT NULL)`; `is_minor` se deriva de `birth_date` con la fecha de La Paz. La consulta pública de un menor usa nombre del menor + `guardian_phone` (V-18).
 
 ### `treatment` — catálogo vigente (RF-01/15)
@@ -32,7 +33,7 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 
 ### `clinic_settings` — configuración única de la clínica (RF-07/15, V-06)
 
-- `id uuid PK` (una sola fila); `consultation_price_cents bigint NOT NULL` (30 Bs = `3000`); `deposit_cents bigint NOT NULL`; `currency char(3) NOT NULL DEFAULT 'BOB'`; `payment_qr_ref varchar?` (referencia a la imagen del QR vigente, nunca la imagen en Git); `whatsapp_phone varchar?`; `updated_at timestamptz`; `updated_by uuid FK dentist_user?`.
+- `id uuid PK` (una sola fila); `consultation_price_cents bigint NOT NULL` (30 Bs = `3000`); `deposit_cents bigint NOT NULL`; `currency char(3) NOT NULL DEFAULT 'BOB'`; `payment_qr_ref varchar?` (referencia a la imagen del QR vigente, nunca la imagen en Git); `whatsapp_phone varchar(16)?` (formato E.164 `+<código><número>`); `address varchar(200)?` (dirección que ve el paciente en el chat; migración `AddClinicAddress1765300000000`; el valor real lo carga el dentista, nunca en Git); `updated_at timestamptz`; `updated_by uuid FK dentist_user?`.
 - `CHECK deposit_cents BETWEEN 1000 AND 2000` (10–20 Bs) y `deposit_cents <= consultation_price_cents`. Cada cambio de anticipo o QR se audita. El saldo se paga en el consultorio el día de la consulta (V-23), sin cobro en sistema.
 
 ### `availability_interval` — horario por fecha (RF-02/14)
@@ -67,7 +68,12 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 - `id uuid PK`; `clinical_record_id uuid FK clinical_record NOT NULL`; `template_id uuid FK clinical_template?`; `version_number int NOT NULL`; `anamnesis jsonb/text NOT NULL`; `dental_index_type varchar?`; `dental_index_value varchar?`; `diagnosis text?`; `created_by uuid FK dentist_user NOT NULL`; `created_at timestamptz NOT NULL`; `content_hash varchar?`.
 - `UNIQUE(clinical_record_id,version_number)`; solo INSERT, prohibir UPDATE/DELETE a nivel permisos/trigger según ADR. Guardado «sin cambios» no genera versión; comparar contenido clínico canónico.
 
-### `tooth_state` — odontograma histórico de una versión (RF-24)
+- **Implementado (T-15/T-16):** columnas `anamnesis text`, `dental_index_type`, `dental_index_value`, `diagnosis text` y **`chart jsonb NOT NULL DEFAULT '{}'`** (migración `1765500000000`; `CHECK` objeto y tamaño ≤ 200 kB). `chart` guarda la ficha de `ClinicalChart` (contratos): motivo de consulta, respuestas Sí/No, antecedentes familiares, signos vitales, estado bucal y `teeth[]` = `{ tooth (FDI), code (índice), faces (V/PL/M/D/O; vacío = pieza completa), treatment }`. Las versiones anteriores a T-16 quedan con `{}` = ficha vacía. Sin costos (V-30).
+
+### `tooth_state` — odontograma histórico de una versión (RF-24) — **NO SE USA**
+
+> Reemplazada por `clinical_version.chart` al confirmarse el registro por superficie (V-29). Se conserva el texto original como referencia.
+
 
 - `id uuid PK`; `clinical_version_id uuid FK clinical_version NOT NULL`; `tooth_code varchar NOT NULL`; `state_code varchar NOT NULL`.
 - `UNIQUE(clinical_version_id,tooth_code)` **si el estado es por pieza**. Si el dentista confirma estados por superficie, cambiar el diseño antes de migrar. Validar notación FDI y dentición temporal (S-14 y sección 13).
@@ -118,7 +124,7 @@ erDiagram
 - `patient_origin`: `web`, `dentist`.
 - `refund_status`: `yes`, `no`, `not_applicable`.
 - `notification_status`: `pending`, `sent`, `failed`.
-- `clinical_tooth_state`: **pendiente del dentista**; nunca inventar un catálogo definitivo.
+- `clinical_tooth_state`: los 31 códigos de la hoja del consultorio (V-25/V-29), en `packages/contracts/src/odontogram.ts` (K por confirmar).
 
 ## Flujos de integridad y seguridad
 
@@ -127,7 +133,7 @@ erDiagram
 3. **Reprogramación:** misma transacción, validar intervalo, actualizar inicio y fin, registrar ambos valores y auditoría; estado terminal no modificable.
 4. **Cancelación:** cambio a `cancelada` y evento de correo en outbox **atómicos**; enviar en proceso separado. No borrar fila.
 5. **Caducidad:** job idempotente (cada minuto) cancela `por_pagar` **sin comprobante** con `hold_expires_at` vencido; las que tienen comprobante no se cancelan solas (V-17, V-21).
-6. **Nueva versión clínica:** transacción inserta `clinical_version` n+1 y `tooth_state` asociado, sin actualizar versión previa.
+6. **Nueva versión clínica:** transacción inserta `clinical_version` n+1 con su `chart`, sin actualizar versión previa; «sin cambios» compara el contenido canónico (piezas y caras ordenadas).
 7. **Pacientes:** único por par normalizado+celular; mismo celular con distinto nombre es otro paciente (V-02), con advertencia informativa en UI administrativa; no deduplicar automáticamente familiares.
 8. **Control público:** consulta de citas minimiza exposición. Nombre+celular sin código aprobado por el cliente (ADR-003); riesgo residual aceptado.
 
