@@ -98,6 +98,11 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 - `id uuid PK`; `origin_hash varchar NOT NULL`; `attempted_at timestamptz`; `successful boolean`; `blocked_until timestamptz?`.
 - Propuesta de almacenamiento temporal con retención mínima, sin datos identificables en claro; rate limiting distribuido (Redis o BD), según despliegue. Regla: 5 fallos en 10 minutos → 15 minutos de bloqueo.
 
+### `public_booking_origin` — límite de reservas web por origen (F7 · API6, C-02) 🆕 2026-12-06
+
+- `appointment_id uuid PK FK appointment ON DELETE CASCADE`; `origin_hash varchar(64) NOT NULL` (HMAC de la IP con `AUDIT_IP_SALT`, nunca la IP); `created_at timestamptz DEFAULT now()`. Índices `(origin_hash, created_at)` y `(created_at)`.
+- Migración `1765600000000-CreatePublicBookingOrigin`. Cada reserva web registra su origen en la misma transacción. Regla (confirmados por el propietario el 2026-12-06): máximo 3 reservas `por_pagar` sin comprobante y con plazo vigente a la vez, y 10 reservas en 24 h, por origen → 429. Configurable con `PUBLIC_BOOKING_MAX_ACTIVE_HOLDS_PER_ORIGIN` y `PUBLIC_BOOKING_MAX_PER_DAY_PER_ORIGIN`. Las filas de más de 48 h se borran al registrar reservas nuevas.
+
 ## Relaciones principales (modelo tentativo)
 
 ```mermaid

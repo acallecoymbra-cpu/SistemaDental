@@ -10,6 +10,7 @@ import { Mailer, UnconfiguredMailer } from '../mail/mailer';
 import { AppointmentActionsService } from './appointment-actions.service';
 import { AppointmentHoldsService } from './appointment-holds.service';
 import { AppointmentsService } from './appointments.service';
+import { PublicBookingLimitsService } from './public-booking-limits.service';
 import { PublicLookupService } from './public-lookup.service';
 
 @Module({
@@ -18,6 +19,7 @@ import { PublicLookupService } from './public-lookup.service';
   providers: [
     AppointmentsService,
     PublicLookupService,
+    PublicBookingLimitsService,
     AgendaService,
     AppointmentActionsService,
     AppointmentHoldsService,

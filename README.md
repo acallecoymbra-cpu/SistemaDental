@@ -105,6 +105,15 @@ pnpm db:migrate
 pnpm db:down
 ```
 
+## Variables opcionales de la API
+
+| Variable | Por defecto | Qué hace |
+|---|---|---|
+| `PUBLIC_BOOKING_MAX_ACTIVE_HOLDS_PER_ORIGIN` | `3` | Reservas web sin pagar (franja apartada) a la vez desde una misma conexión. Al pasarlo: 429 |
+| `PUBLIC_BOOKING_MAX_PER_DAY_PER_ORIGIN` | `10` | Reservas web en 24 h desde una misma conexión. Al pasarlo: 429 |
+
+Valores confirmados por el propietario el 2026-12-06. Las pruebas automáticas los suben solas.
+
 ## Pruebas y validaciones
 
 Antes de abrir un Pull Request, todo debe estar en verde:

@@ -25,6 +25,7 @@ const ACTIVITY_WRITE_INTERVAL_MS = MINUTE;
 
 export const INVALID_CREDENTIALS = 'Usuario o contraseña incorrectos.';
 export const ACCOUNT_LOCKED = `Cuenta bloqueada por ${LOGIN_MAX_FAILED_ATTEMPTS} intentos fallidos. Intente nuevamente en ${LOGIN_LOCK_MINUTES} minutos.`;
+export const WRONG_CURRENT_PASSWORD = 'La contraseña actual no es correcta.';
 export const SESSION_INVALID = 'Sesión no válida o vencida. Inicie sesión nuevamente.';
 
 export interface LoginResult {
@@ -199,7 +200,14 @@ export class AuthService {
     });
   }
 
-  /** Cambia la contraseña y cierra las demás sesiones abiertas del dentista. */
+  /**
+   * Cambia la contraseña y cierra las demás sesiones abiertas del dentista.
+   *
+   * Verificar la contraseña actual es otro camino para adivinarla (F7 · API2): comparte el
+   * contador y el bloqueo del login. Al llegar al tope se bloquea la cuenta y se cierran TODAS
+   * las sesiones, incluida la que intenta (quien la robó no sigue adentro). Como en el login,
+   * el error se lanza después de confirmar la transacción para no deshacer el conteo.
+   */
   async changePassword(
     auth: AuthContext,
     currentPassword: string,
@@ -209,7 +217,22 @@ export class AuthService {
     if (currentPassword === newPassword) {
       throw new BadRequestException('La nueva contraseña debe ser distinta de la actual.');
     }
-    await this.dataSource.transaction(async (manager) => {
+    const outcome = await this.changePasswordTransaction(auth, currentPassword, newPassword, ctx);
+    if (outcome === 'invalid') {
+      throw new BadRequestException(WRONG_CURRENT_PASSWORD);
+    }
+    if (outcome === 'locked') {
+      throw new HttpException(ACCOUNT_LOCKED, HttpStatus.TOO_MANY_REQUESTS);
+    }
+  }
+
+  private changePasswordTransaction(
+    auth: AuthContext,
+    currentPassword: string,
+    newPassword: string,
+    ctx: RequestContext,
+  ): Promise<'ok' | 'invalid' | 'locked'> {
+    return this.dataSource.transaction(async (manager) => {
       const user = await manager
         .getRepository(DentistUser)
         .createQueryBuilder('u')
@@ -217,12 +240,47 @@ export class AuthService {
         .where('u.id = :id', { id: auth.user.id })
         .setLock('pessimistic_write')
         .getOneOrFail();
-      if (!(await verifyPassword(user.passwordHash, currentPassword))) {
-        throw new BadRequestException('La contraseña actual no es correcta.');
+
+      const now = this.now();
+      if (user.lockedUntil && user.lockedUntil > now) {
+        return 'locked' as const;
       }
+
+      if (!(await verifyPassword(user.passwordHash, currentPassword))) {
+        const attempts = user.failedAttempts + 1;
+        const locks = attempts >= LOGIN_MAX_FAILED_ATTEMPTS;
+        await manager.update(DentistUser, user.id, {
+          failedAttempts: locks ? 0 : attempts,
+          lockedUntil: locks ? new Date(now.getTime() + LOGIN_LOCK_MINUTES * MINUTE) : null,
+        });
+        if (locks) {
+          await manager
+            .createQueryBuilder()
+            .update(AuthSession)
+            .set({ revokedAt: now })
+            .where('user_id = :userId AND revoked_at IS NULL', { userId: user.id })
+            .execute();
+        }
+        await this.audit.record(
+          {
+            actorKind: 'dentist',
+            actorUserId: user.id,
+            entityType: 'dentist_user',
+            entityId: user.id,
+            action: locks ? 'account_locked' : 'password_change_failed',
+            after: { failedAttempts: attempts },
+          },
+          ctx,
+          manager,
+        );
+        return locks ? ('locked' as const) : ('invalid' as const);
+      }
+
       await manager.update(DentistUser, user.id, {
         passwordHash: await hashPassword(newPassword),
         mustChangePassword: false,
+        failedAttempts: 0,
+        lockedUntil: null,
       });
       await manager
         .createQueryBuilder()
@@ -244,6 +302,7 @@ export class AuthService {
         ctx,
         manager,
       );
+      return 'ok' as const;
     });
   }
 }

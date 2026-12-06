@@ -261,6 +261,66 @@ describe('autenticación del dentista (B-04, PostgreSQL real)', () => {
     });
   });
 
+  describe('tope de intentos al cambiar la contraseña (F7 · API2)', () => {
+    function change(cookie: string, currentPassword: string) {
+      return http()
+        .post('/api/v1/auth/change-password')
+        .set('Origin', WEB)
+        .set('Cookie', cookie)
+        .send({ currentPassword, newPassword: 'otra-clave-muy-larga-2026' });
+    }
+
+    it(`tras ${LOGIN_MAX_FAILED_ATTEMPTS} fallos bloquea la cuenta y cierra TODAS las sesiones, incluida la propia`, async () => {
+      const other = sessionCookie(await login().expect(200));
+      const cookie = sessionCookie(await login().expect(200));
+      for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS - 1; i++) {
+        await change(cookie, 'incorrecta').expect(400);
+      }
+      const locked = await change(cookie, 'incorrecta').expect(429);
+      expect(locked.body.message).toContain('bloqueada');
+      const cleared = (locked.headers['set-cookie'] as unknown as string[] | undefined) ?? [];
+      expect(cleared.some((c) => c.startsWith('sd_session=;'))).toBe(true);
+
+      await http().get('/api/v1/auth/me').set('Cookie', cookie).expect(401);
+      await http().get('/api/v1/auth/me').set('Cookie', other).expect(401);
+      // El bloqueo es el mismo del login: ni con la clave correcta entra.
+      await login().expect(429);
+      const actions = await auditActions();
+      expect(actions).toContain('password_change_failed');
+      expect(actions).toContain('account_locked');
+    });
+
+    it('comparte el contador con el login: fallos de login + cambio suman', async () => {
+      const cookie = sessionCookie(await login().expect(200));
+      for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS - 1; i++) {
+        await login(USERNAME, 'incorrecta').expect(401);
+      }
+      await change(cookie, 'incorrecta').expect(429);
+    });
+
+    it('con la cuenta bloqueada no deja cambiar la contraseña aunque la actual sea correcta', async () => {
+      const cookie = sessionCookie(await login().expect(200));
+      await db.query(
+        `UPDATE dentist_user SET locked_until = now() + interval '10 minutes' WHERE id = $1`,
+        [userId],
+      );
+      await change(cookie, PASSWORD).expect(429);
+      await login(USERNAME, 'otra-clave-muy-larga-2026').expect(429);
+    });
+
+    it('un cambio correcto reinicia el contador', async () => {
+      const cookie = sessionCookie(await login().expect(200));
+      for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS - 1; i++) {
+        await change(cookie, 'incorrecta').expect(400);
+      }
+      await change(cookie, PASSWORD).expect(204);
+      const [row] = await db.query('SELECT failed_attempts FROM dentist_user WHERE id = $1', [
+        userId,
+      ]);
+      expect(row.failed_attempts).toBe(0);
+    });
+  });
+
   describe('auditoría', () => {
     it('registra los eventos de acceso sin contraseñas ni tokens', async () => {
       await db.query('ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_truncate');

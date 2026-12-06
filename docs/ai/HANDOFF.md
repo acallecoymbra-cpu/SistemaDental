@@ -1,5 +1,16 @@
 # HANDOFF — continuidad
 
+## Sesión 2026-12-06 15:36 (America/La_Paz) — F7 parcial (opción A)
+
+**as_of_sha:** `8cd6eeb` (`main`, PR #1 ya fusionado) + cambios sin versionar · **Procedencia:** Claude Code en Windows (`C:\dev\sistema-dental`), skill `devsure-demo-backend`; remoto no consultado.
+
+- **Hecho:** límite de reservas web por origen (`public-booking-limits.service.ts`, tabla `public_booking_origin`, migración `1765600000000`) y tope de intentos en el cambio de contraseña (`auth.service.ts`, `auth.controller.ts`). Pruebas de regresión: `public-booking-limits.int-spec.ts` y el bloque «tope de intentos al cambiar la contraseña» de `auth.int-spec.ts`. Docs: `DATA-MODEL.md`, `appointments/MODULE.md`, README (variables opcionales), STATUS.
+- **Trampas:** todas las pruebas reservan desde 127.0.0.1. Por eso `test/integration/setup-env.ts` (`setupFiles` de jest) y `playwright.config.ts` suben los topes, y la prueba propia los baja *antes* de `startTestApp()`, porque la configuración se lee al importar `AppModule`. El candado por origen es el mismo `pg_advisory_xact_lock(hashtext(origin))` de «Mis consultas» (reentrante dentro de la transacción).
+- **E2E:** 96 passed, 1 failed (`patient-record.e2e.ts:7` [escritorio], compilación en frío de `next dev` frente al `expect` de 5 s; ver STATUS). Revisarla en la CI de Linux o con `next build` antes de cerrar la tarea.
+- **Siguiente paso:** topes 3 y 10 confirmados por el propietario el 2026-12-06; STAGE y COMMIT autorizados y hechos en una rama aparte; PUSH pendiente de autorización. Luego quedan los hallazgos 3 a 7 de la revisión (CSP, idempotencia, limpieza de sesiones, prueba de cobertura de permisos, k6).
+
+---
+
 **as_of_sha:** `8ce8aa8` (rama `feat/reservas-agenda-historia-clinica`, igual en el fork y en PR #1 al 2026-11-30; cambios sin versionar) · **Fecha:** 2026-12-02 18:40 (America/La_Paz) · **Procedencia:** Claude Code, repositorio local y `git ls-remote` de `origin`/`upstream`; validaciones completas ejecutadas localmente (ver `STATUS.md`); estado del PR y CI NO VERIFICADO (`gh` no instalado).
 
 ## Resumen de continuidad (≤25 líneas)

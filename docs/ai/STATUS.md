@@ -1,6 +1,26 @@
 # STATUS — Estado vigente
 
-**Fecha de captura:** 2026-12-02 18:40 (America/La_Paz, -04:00).
+## Actualización 2026-12-06 15:36 (America/La_Paz) — F7 parcial: dos arreglos de seguridad
+
+**Procedencia:** Claude Code en `C:\dev\sistema-dental` (Windows 11, Node 24.22.3, Docker Desktop). `git status`, `git rev-parse`, `git branch -vv` locales; remoto no consultado (`git ls-remote` NO EJECUTADO).
+**as_of_sha:** `8cd6eeb` en `main` (= `origin/main` según `git branch -vv`). El PR #1 ya está fusionado en `main`: lo que la sección de abajo (2026-12-02) llama «sin versionar» o «en PR #1» está en `8cd6eeb`. **Cambios sin versionar** (este trabajo) más `apps/web/src/types/images.d.ts` (sin versionar desde antes, no tocado).
+
+Revisión contra la skill `devsure-demo-backend` (F5/F7). El propietario eligió la opción A (2 de 7 hallazgos):
+
+1. **Arreglado (API6, alto): `POST /appointments` no tenía límite por origen.** El tope de pendientes es por paciente, así que con un celular distinto por reserva se podía apartar toda la agenda cada 8 min y llenar `patient` de registros basura. Ahora `PublicBookingLimitsService` (antes de crear al paciente, con el candado por origen) limita **3 reservas sin pagar a la vez y 10 en 24 h por origen** → 429. Tabla `public_booking_origin` (migración `1765600000000`, hash de la IP, retención 48 h). Valores **confirmados por el propietario el 2026-12-06**, configurables (`PUBLIC_BOOKING_MAX_ACTIVE_HOLDS_PER_ORIGIN`, `PUBLIC_BOOKING_MAX_PER_DAY_PER_ORIGIN`). Prueba: `public-booking-limits.int-spec.ts` (5 casos, incluida la concurrencia: 6 a la vez → 2×201 y 4×429).
+2. **Arreglado (API2): el cambio de contraseña verificaba la actual sin tope.** Ahora comparte contador y bloqueo con el login (5 fallos → 15 min); al llegar al tope bloquea la cuenta, cierra **todas** las sesiones (incluida la propia) y borra la cookie. Auditoría `password_change_failed` / `account_locked`. Prueba: 4 casos nuevos en `auth.int-spec.ts`.
+
+Ambas pruebas se vieron fallar contra el código anterior (8 fallos) y pasar con el arreglo.
+
+**Validaciones (2026-12-06):** prettier, lint, typecheck PASS; `pnpm test` contracts 49, api 38, web 38 PASS; `pnpm test:integration` **304/304** PASS (antes 295); `pnpm build` PASS; `pnpm test:e2e` **96 passed, 1 failed, 1 skipped** (13,2 min). La que falla: `patient-record.e2e.ts:7` [escritorio]. La reserva da 201; el clic en «Ver ficha» navega, pero `next dev` compila la ruta en frío en ~3,8 s y la ficha queda lista a los ~4,5 s, contra el `expect` de 5 s. Se repitió en 3 corridas con el cambio y pasó 2 de 2 sin él. Una corrida de la línea base (`8cd6eeb`) falló por la misma clase de causa en otro paso (`loginAsDentist`: «Tratamientos» no apareció en 5 s). Atribución a este cambio: **NO DESCARTADA del todo**; las respuestas de la API en ese recorrido fueron todas 200 y en <50 ms. La CI (Linux) no se ejecutó.
+
+**Hallazgos de la revisión aún abiertos (no implementados):** CSP con nonce en la web; idempotencia en los POST públicos; limpieza de `auth_session` vencidas; prueba de cobertura de permisos sobre todos los controladores; k6 (RNF-01, RNF-03) = C-01; `docker-compose.yml` sin `name:` fijo; E2E sensible a la compilación en frío de `next dev` (5 s de `expect`).
+
+**Autorizaciones:** STAGE / COMMIT / PUSH de este trabajo: pendientes (por separado). DEPLOY: no autorizado. Topes 3 y 10: confirmados por el propietario el 2026-12-06. STAGE y COMMIT autorizados el 2026-12-06 (rama aparte); PUSH pendiente.
+
+---
+
+**Fecha de captura (sección anterior):** 2026-12-02 18:40 (America/La_Paz, -04:00).
 **Procedencia:** Claude Code en el repositorio local `/home/ruth/Documents/Dental_Clinic/SistemaDental` (Linux): `git status`, `git log`, `git ls-remote` de `origin` y `upstream` (incluidas las referencias `refs/pull/*`), lectura de código y ejecución local de todas las validaciones (ver abajo). `gh` no está instalado: estado del PR, CI y protección de `main` **NO VERIFICADO**. Forgejo: NO VERIFICADO.
 **as_of_sha (HEAD local):** `8ce8aa8` en `feat/reservas-agenda-historia-clinica`, **con cambios sin versionar** (pago en `/reserva/[id]`, paleta/logo/animaciones y T-16, ver abajo).
 

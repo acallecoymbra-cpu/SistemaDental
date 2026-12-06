@@ -31,6 +31,7 @@ import {
   violatedConstraint,
 } from '../patients/patients.service';
 import { AppointmentHoldsService, HOLD_EXPIRED_REASON } from './appointment-holds.service';
+import { PublicBookingLimitsService } from './public-booking-limits.service';
 import { BLOCKED, PublicLookupService } from './public-lookup.service';
 import type { CreatePublicBookingDto, SubmitPaymentProofDto } from './booking.dto';
 
@@ -64,6 +65,7 @@ function pgCode(error: unknown): string | undefined {
  * 2. la franja es una de las que ofrece `GET /availability/slots` (grilla de 45 min dentro
  *    de un intervalo, desde mañana en La Paz);
  * 3. el paciente se reconoce o se crea, y se bloquea su fila (sus reservas simultáneas se ordenan);
+ *    Antes, el origen (hash de la IP) no debe pasar sus topes (`PublicBookingLimitsService`);
  * 4. máximo 3 pendientes por paciente;
  * 5. se cancelan las reservas vencidas que chocan con la franja (la restricción de la base no
  *    puede usar `now()`), y se inserta. Si dos pacientes piden la misma franja a la vez,
@@ -77,6 +79,7 @@ export class AppointmentsService {
     private readonly patients: PatientsService,
     private readonly holds: AppointmentHoldsService,
     private readonly lookups: PublicLookupService,
+    private readonly bookingLimits: PublicBookingLimitsService,
   ) {}
 
   async createPublicBooking(
@@ -126,6 +129,8 @@ export class AppointmentsService {
     if (returning && (await this.lookups.lockAndCheckBlocked(manager, origin))) {
       return 'blocked';
     }
+    // Antes de crear al paciente: un origen que abusa no deja registros basura (F7 · API6).
+    await this.bookingLimits.assertWithinLimits(manager, origin);
 
     const [treatment] = await manager.query<{ id: string; name: string }[]>(
       'SELECT id, name FROM treatment WHERE id = $1 AND active = true',
@@ -204,6 +209,7 @@ export class AppointmentsService {
     if (!row) {
       throw new ConflictException(SLOT_UNAVAILABLE);
     }
+    await this.bookingLimits.record(manager, origin, row.id);
     await this.audit.record(
       {
         actorKind: 'anonymous',

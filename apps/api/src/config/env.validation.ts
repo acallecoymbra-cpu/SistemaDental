@@ -14,6 +14,12 @@ export const envValidationSchema = Joi.object({
   /** Tarea que cancela reservas vencidas cada minuto (T-08). Por defecto activa, salvo en pruebas. */
   HOLD_EXPIRATION_JOB: Joi.boolean().optional(),
   EMAIL_OUTBOX_JOB: Joi.boolean().optional(),
+  /**
+   * Topes de la reserva web por origen (hash de la IP), F7 · API6. Confirmados (2026-12-06): 3 reservas sin
+   * pagar a la vez y 10 por día. Las pruebas automáticas los suben (todas salen de 127.0.0.1).
+   */
+  PUBLIC_BOOKING_MAX_ACTIVE_HOLDS_PER_ORIGIN: Joi.number().integer().min(1).default(3),
+  PUBLIC_BOOKING_MAX_PER_DAY_PER_ORIGIN: Joi.number().integer().min(1).default(10),
   /** true cuando la API corre detrás de Nginx (producción). */
   TRUST_PROXY: Joi.boolean().default(false),
   /** Cookie de sesión solo por HTTPS. Por defecto: true en producción, false en desarrollo. */
