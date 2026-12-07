@@ -15,6 +15,8 @@ export class ApiError extends Error {
 interface ApiOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
+  /** Cabeceras extra, p. ej. `Idempotency-Key` en la reserva. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -29,7 +31,10 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
     res = await fetch(`/api/v1${path}`, {
       method: options.method ?? 'GET',
       credentials: 'same-origin',
-      headers: options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      headers: {
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers,
+      },
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
   } catch {

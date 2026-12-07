@@ -22,6 +22,8 @@ import { buildToken, hashSecret, newSecret, parseToken, secretMatches } from './
 const MINUTE = 60_000;
 /** Cada cuánto se actualiza last_activity_at como máximo (evita una escritura por petición). */
 const ACTIVITY_WRITE_INTERVAL_MS = MINUTE;
+/** Días que se guardan las sesiones vencidas o cerradas antes de borrarlas. */
+export const SESSION_RETENTION_DAYS = 30;
 
 export const INVALID_CREDENTIALS = 'Usuario o contraseña incorrectos.';
 export const ACCOUNT_LOCKED = `Cuenta bloqueada por ${LOGIN_MAX_FAILED_ATTEMPTS} intentos fallidos. Intente nuevamente en ${LOGIN_LOCK_MINUTES} minutos.`;
@@ -120,6 +122,14 @@ export class AuthService {
       }
 
       await manager.update(DentistUser, user.id, { failedAttempts: 0, lockedUntil: null });
+      // F7 · API4: sin limpieza la tabla de sesiones solo crece. Se borran las vencidas o
+      // cerradas hace más de SESSION_RETENTION_DAYS (la auditoría conserva los eventos).
+      await manager.query(
+        `DELETE FROM auth_session
+          WHERE expires_at < now() - make_interval(days => $1::int)
+             OR revoked_at < now() - make_interval(days => $1::int)`,
+        [SESSION_RETENTION_DAYS],
+      );
       const secret = newSecret();
       const session = await manager.getRepository(AuthSession).save({
         userId: user.id,

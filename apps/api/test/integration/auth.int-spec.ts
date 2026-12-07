@@ -209,6 +209,27 @@ describe('autenticación del dentista (B-04, PostgreSQL real)', () => {
       expect(row.revoked_at).not.toBeNull();
     });
 
+    it('al iniciar sesión borra las sesiones vencidas o cerradas hace más de 30 días (F7 · API4)', async () => {
+      const old = `now() - interval '31 days'`;
+      const recent = `now() - interval '1 day'`;
+      await db.query(
+        `INSERT INTO auth_session (user_id, secret_hash, last_activity_at, expires_at, revoked_at)
+         VALUES ($1, repeat('a', 64), ${old}, ${old}, NULL),
+                ($1, repeat('b', 64), ${old}, now() + interval '1 hour', ${old}),
+                ($1, repeat('c', 64), ${recent}, ${recent}, ${recent})`,
+        [userId],
+      );
+      await login().expect(200);
+      const rows: { secret_hash: string }[] = await db.query(
+        'SELECT secret_hash FROM auth_session ORDER BY secret_hash',
+      );
+      // Quedan la reciente (c…) y la recién creada; las dos viejas se borraron.
+      expect(rows).toHaveLength(2);
+      expect(rows.some((r) => r.secret_hash.startsWith('aaaa'))).toBe(false);
+      expect(rows.some((r) => r.secret_hash.startsWith('bbbb'))).toBe(false);
+      expect(rows.some((r) => r.secret_hash.startsWith('cccc'))).toBe(true);
+    });
+
     it('no guarda el secreto de la sesión en claro', async () => {
       const cookie = sessionCookie(await login().expect(200));
       const secret = cookie.split('.')[1]!;

@@ -1,5 +1,45 @@
 # STATUS — Estado vigente
 
+## Actualización 2026-12-07 00:10 (America/La_Paz) — F7 parcial cerrada (resto de hallazgos)
+
+**Procedencia:** Claude Code en `C:\dev\sistema-dental` (Windows 11, Node 24.22.3, Docker Desktop), skill `devsure-demo-backend`.
+**as_of_sha:** `28e0c89` en `fix/f7-limites-seguridad`, igual a `origin/fix/f7-limites-seguridad` (verificado con `git ls-remote` el 2026-12-06). El push de `28e0c89` ya está **hecho** (la sección de abajo todavía dice «PUSH pendiente»). **Cambios sin versionar:** los de esta sección, más `apps/web/src/types/images.d.ts`, que el propietario pidió dejar fuera.
+
+Hecho (informe completo en `docs/F7-REVISION-SEGURIDAD.md`):
+
+1. **CSP con nonce en la web** (`src/middleware.ts`, `src/lib/csp.ts`, `connection()` en el layout raíz: todas las rutas pasan a render por petición). Pruebas: `test/csp.test.mjs` (3) y `e2e/csp.e2e.ts` (2), en `next dev` y también contra `next build` + `next start` (2/2).
+2. **Idempotencia de `POST /appointments`** (cabecera `Idempotency-Key`, tabla `idempotency_key`, migración `1765700000000`, `common/idempotency.service.ts`). La web la manda siempre (`BookingWizard`, `features/booking/idempotency.ts`). En la API es opcional (R-5). Prueba: `idempotency.int-spec.ts` (6 casos, incluidos 5 envíos simultáneos → 1 cita).
+3. **Prueba de cobertura de rutas** (`route-coverage.int-spec.ts`): exactamente 10 rutas públicas y 401 sin sesión en todas las demás.
+4. **Limpieza de sesiones** vencidas o cerradas hace más de 30 días, al iniciar sesión (prueba en `auth.int-spec.ts`).
+5. **Log sin UUID en la ruta** (`redactPath` en `all-exceptions.filter.ts`; prueba en `security.spec.ts`).
+6. `name: sistema-dental` fijo en `docker-compose.yml` (conserva el volumen `sistema-dental_postgres-data`).
+
+**Validaciones (2026-12-06/07):** prettier (archivos del proyecto), lint, typecheck PASS; `pnpm test`: contracts 49, api 39, web 42 PASS; `pnpm test:integration` **314/314** PASS; `pnpm build` PASS.
+
+`pnpm test:e2e`, dos corridas completas:
+
+| Corrida | Resultado | Fallos |
+|---|---|---|
+| 1.ª | 98 passed, 3 failed, 1 skipped | `cancel-appointment.e2e.ts:7` [escritorio] y `payment.e2e.ts:76` [escritorio y celular]: el clic en «Ver detalle» de la agenda agota los 30 s porque la fila se desmonta una y otra vez |
+| 2.ª | 100 passed, 1 failed, 1 skipped | `reschedule.e2e.ts:8` [celular]: crear el horario dio 409. La corrida cruzó la medianoche y `futureDate(N)` cayó en un día que ya había usado el proyecto de escritorio |
+
+- Los archivos de la 1.ª corrida, corridos aparte, pasaron 10/10.
+- Que los fallos de la agenda no tengan que ver con este cambio es **NO VERIFICADO**: no se repitieron, pero tampoco se corrió la línea base completa en este equipo. La E2E de la ficha del paciente, que fallaba el 2026-12-06, pasó en ambas corridas.
+- La CI en Linux de esta rama: NO EJECUTADA.
+
+**Abierto:**
+
+- R-1: bloqueo de la cuenta del dentista por terceros. Necesita decisión.
+- R-2 a R-5: ver `docs/F7-REVISION-SEGURIDAD.md`.
+- Escaneo ZAP, otros navegadores y despliegue: NO EJECUTADOS.
+- F8 (k6) sin empezar.
+
+**Decisiones del propietario (2026-12-07):** R-5: la idempotencia queda **opcional** en la API. R-1: se aprueba implementar el límite por IP en el login y que el bloqueo de la cuenta no afecte a la red desde la que el dentista ya entró.
+
+**Autorizaciones:** STAGE, COMMIT y PUSH de esta sección autorizados por el propietario el 2026-12-07 (rama `fix/f7-limites-seguridad`). DEPLOY: no autorizado.
+
+---
+
 ## Actualización 2026-12-06 15:36 (America/La_Paz) — F7 parcial: dos arreglos de seguridad
 
 **Procedencia:** Claude Code en `C:\dev\sistema-dental` (Windows 11, Node 24.22.3, Docker Desktop). `git status`, `git rev-parse`, `git branch -vv` locales; remoto no consultado (`git ls-remote` NO EJECUTADO).

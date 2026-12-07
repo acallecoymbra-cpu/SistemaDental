@@ -10,6 +10,7 @@ import { Mailer, UnconfiguredMailer } from '../mail/mailer';
 import { AppointmentActionsService } from './appointment-actions.service';
 import { AppointmentHoldsService } from './appointment-holds.service';
 import { AppointmentsService } from './appointments.service';
+import { IdempotencyService } from '../common/idempotency.service';
 import { PublicBookingLimitsService } from './public-booking-limits.service';
 import { PublicLookupService } from './public-lookup.service';
 
@@ -20,6 +21,7 @@ import { PublicLookupService } from './public-lookup.service';
     AppointmentsService,
     PublicLookupService,
     PublicBookingLimitsService,
+    IdempotencyService,
     AgendaService,
     AppointmentActionsService,
     AppointmentHoldsService,

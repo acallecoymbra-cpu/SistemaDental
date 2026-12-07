@@ -103,6 +103,11 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 - `appointment_id uuid PK FK appointment ON DELETE CASCADE`; `origin_hash varchar(64) NOT NULL` (HMAC de la IP con `AUDIT_IP_SALT`, nunca la IP); `created_at timestamptz DEFAULT now()`. Índices `(origin_hash, created_at)` y `(created_at)`.
 - Migración `1765600000000-CreatePublicBookingOrigin`. Cada reserva web registra su origen en la misma transacción. Regla (confirmados por el propietario el 2026-12-06): máximo 3 reservas `por_pagar` sin comprobante y con plazo vigente a la vez, y 10 reservas en 24 h, por origen → 429. Configurable con `PUBLIC_BOOKING_MAX_ACTIVE_HOLDS_PER_ORIGIN` y `PUBLIC_BOOKING_MAX_PER_DAY_PER_ORIGIN`. Las filas de más de 48 h se borran al registrar reservas nuevas.
 
+### `idempotency_key` — idempotencia de los POST públicos (F5/F7 · API6) 🆕 2026-12-06
+
+- PK `(scope varchar(40), key varchar(128))`; `request_hash char(64)` (SHA-256 del cuerpo en JSON canónico, nunca el cuerpo); `status_code int?`; `response jsonb?` (la respuesta pública, sin datos del paciente); `created_at`; `expires_at timestamptz` con índice.
+- Migración `1765700000000-CreateIdempotencyKey`. Uso: `POST /appointments` con cabecera `Idempotency-Key` (scope `appointments.create`). La clave se reclama fuera de la transacción y se completa dentro de la que crea la cita; si falla, se libera. Vence a las 24 h y se borran todas las vencidas al reclamar una nueva.
+
 ## Relaciones principales (modelo tentativo)
 
 ```mermaid

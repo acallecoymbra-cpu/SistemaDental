@@ -1,5 +1,24 @@
 # HANDOFF — continuidad
 
+## Sesión 2026-12-07 00:10 (America/La_Paz) — F7 parcial cerrada
+
+**as_of_sha:** `28e0c89` (`fix/f7-limites-seguridad`, = origin) + cambios sin versionar · **Procedencia:** Claude Code en Windows.
+
+- **Hecho:** CSP con nonce, idempotencia en `POST /appointments`, prueba de cobertura de rutas, limpieza de sesiones, log sin UUID y `name:` en el compose. Detalle y checklist OWASP en `docs/F7-REVISION-SEGURIDAD.md`; números en `STATUS.md`.
+- **Trampas:**
+  - Con la CSP, todo pasa a render por petición (`connection()`). `next dev` y `next start` comparten `.next`: no correrlos a la vez.
+  - `crypto.randomUUID` no existe en contextos inseguros (http por IP local); por eso la clave usa `getRandomValues`.
+  - Las pruebas `node --test` no resuelven el alias `@/`: las funciones puras van en archivos sin ese alias.
+  - Correr la E2E cerca de la medianoche hace fallar `futureDate`.
+  - El hook de diseño deja `.impeccable/hook.cache.json` (excluido de Git), que `prettier --check .` marca en local.
+- **Siguiente paso:**
+  1. Autorizar STAGE/COMMIT/PUSH.
+  2. Abrir el PR y mirar la CI.
+  3. Decidir R-1 (bloqueo de la cuenta por terceros) y R-5 (idempotencia obligatoria).
+  4. Empezar F8 (k6): perfiles humo, concurrencia, carga, pico y estrés contra RNF-01 (≤3 s p95) y RNF-03 (10 concurrentes, 2000 pacientes), sobre la base `*_perf` con candado de nombre.
+
+---
+
 ## Sesión 2026-12-06 15:36 (America/La_Paz) — F7 parcial (opción A)
 
 **as_of_sha:** `8cd6eeb` (`main`, PR #1 ya fusionado) + cambios sin versionar · **Procedencia:** Claude Code en Windows (`C:\dev\sistema-dental`), skill `devsure-demo-backend`; remoto no consultado.

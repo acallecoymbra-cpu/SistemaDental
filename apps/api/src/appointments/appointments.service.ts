@@ -22,6 +22,7 @@ import {
 } from '@sistema-dental/contracts';
 import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
 import { AuditService, RequestContext } from '../audit/audit.service';
+import { IdempotencyService, requestHash } from '../common/idempotency.service';
 import {
   PATIENT_CI_CONSTRAINT,
   PatientsService,
@@ -47,6 +48,9 @@ const PROOF_ALREADY_SENT =
   'Ya enviaste el comprobante de esta consulta. La doctora lo revisará y la confirmará.';
 const RECEIPT_REUSED =
   'Ese número de comprobante ya fue registrado. Revísalo o escríbenos por WhatsApp.';
+
+const BOOKING_IDEMPOTENCY_SCOPE = 'appointments.create';
+type OnBookingCreated = (manager: EntityManager, booking: PublicBooking) => Promise<void>;
 
 const PG_EXCLUSION_VIOLATION = '23P01';
 const PG_UNIQUE_VIOLATION = '23505';
@@ -80,18 +84,57 @@ export class AppointmentsService {
     private readonly holds: AppointmentHoldsService,
     private readonly lookups: PublicLookupService,
     private readonly bookingLimits: PublicBookingLimitsService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
+  /**
+   * Con `Idempotency-Key` (la web siempre la manda): un doble envío o un reintento con el mismo
+   * cuerpo recibe la misma reserva en vez de crear otra (F5/F7 · API6). Sin clave, la reserva
+   * funciona igual (clientes viejos); el límite por origen sigue aplicando.
+   */
   async createPublicBooking(
     dto: CreatePublicBookingDto,
     ctx: RequestContext,
+    idempotencyKey?: string,
+  ): Promise<PublicBooking> {
+    if (idempotencyKey === undefined) {
+      return this.createBooking(dto, ctx);
+    }
+    const claim = await this.idempotency.claim(
+      BOOKING_IDEMPOTENCY_SCOPE,
+      idempotencyKey,
+      requestHash(dto),
+    );
+    if (claim.state === 'replay') {
+      return claim.response as unknown as PublicBooking;
+    }
+    try {
+      return await this.createBooking(dto, ctx, (manager, booking) =>
+        this.idempotency.complete(
+          manager,
+          BOOKING_IDEMPOTENCY_SCOPE,
+          idempotencyKey,
+          HttpStatus.CREATED,
+          booking,
+        ),
+      );
+    } catch (error) {
+      await this.idempotency.release(BOOKING_IDEMPOTENCY_SCOPE, idempotencyKey);
+      throw error;
+    }
+  }
+
+  private async createBooking(
+    dto: CreatePublicBookingDto,
+    ctx: RequestContext,
+    onCreated?: OnBookingCreated,
   ): Promise<PublicBooking> {
     // Dos personas nuevas con el mismo nombre y celular a la vez: una pierde la carrera al
     // crear al paciente; se repite una vez y ya lo encuentra.
     for (let attempt = 0; ; attempt += 1) {
       try {
         const outcome = await this.dataSource.transaction((manager) =>
-          this.book(manager, dto, ctx),
+          this.book(manager, dto, ctx, onCreated),
         );
         // Los errores del límite se lanzan DESPUÉS de confirmar, para no deshacer el intento.
         if (outcome === 'blocked') {
@@ -121,6 +164,7 @@ export class AppointmentsService {
     manager: EntityManager,
     dto: CreatePublicBookingDto,
     ctx: RequestContext,
+    onCreated?: OnBookingCreated,
   ): Promise<PublicBooking | 'blocked' | 'not_found'> {
     // «Ya estoy registrado» comparte el límite de intentos de «Mis consultas» (RF-09): mismo
     // origen, mismo candado y mismo bloqueo.
@@ -222,7 +266,7 @@ export class AppointmentsService {
       manager,
     );
 
-    return {
+    const booking: PublicBooking = {
       id: row.id,
       status: 'por_pagar',
       startsAt: new Date(row.starts_at).toISOString(),
@@ -233,6 +277,9 @@ export class AppointmentsService {
       paymentQrRef: settings?.payment_qr_ref ?? null,
       whatsappPhone: settings?.whatsapp_phone ?? null,
     };
+    // La clave de idempotencia se completa en esta misma transacción (trampa de NÁCAR).
+    await onCreated?.(manager, booking);
+    return booking;
   }
 
   /**
