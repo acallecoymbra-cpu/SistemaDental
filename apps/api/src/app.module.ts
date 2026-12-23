@@ -1,11 +1,14 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConditionalModule, ConfigModule } from '@nestjs/config';
 import { AppointmentsModule } from './appointments/appointments.module';
+import { AssistantModule } from './assistant/assistant.module';
+import { WhatsappModule } from './assistant/whatsapp/whatsapp.module';
 import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { AvailabilityModule } from './availability/availability.module';
 import { ClinicModule } from './clinic/clinic.module';
 import { envValidationSchema } from './config/env.validation';
+import { isAssistantEnabled, isWhatsappEnabled } from './config/feature-flags';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
 import { PatientsModule } from './patients/patients.module';
@@ -27,6 +30,10 @@ import { TreatmentsModule } from './treatments/treatments.module';
     AvailabilityModule,
     ClinicModule,
     PatientsModule,
+    // Asistente con IA del chat (V-34, PROPUESTA): solo con ASSISTANT_ENABLED=true.
+    ConditionalModule.registerWhen(AssistantModule, isAssistantEnabled, { debug: false }),
+    // Bot de WhatsApp (V-35, PROPUESTA): solo con WHATSAPP_ENABLED=true y el asistente encendido.
+    ConditionalModule.registerWhen(WhatsappModule, isWhatsappEnabled, { debug: false }),
   ],
 })
 export class AppModule {}

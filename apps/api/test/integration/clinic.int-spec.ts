@@ -22,7 +22,9 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
     await ctx.db.query(
       `UPDATE clinic_settings
        SET consultation_price_cents = 3000, deposit_cents = 1000,
-           payment_qr_ref = NULL, whatsapp_phone = NULL, updated_by = NULL`,
+           payment_qr_ref = NULL, whatsapp_phone = NULL, updated_by = NULL,
+           slogan = NULL, slogan_highlight = NULL,
+           facebook_url = NULL, instagram_url = NULL, tiktok_url = NULL`,
     );
   }
 
@@ -62,6 +64,10 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
         depositCents: 1000,
         whatsappPhone: null,
         address: null,
+        slogan: null,
+        sloganHighlight: null,
+        socials: { facebook: null, instagram: null, tiktok: null },
+        images: { hero: null, logo: null, icon: null },
       } satisfies PublicClinicInfo);
     });
 
@@ -74,6 +80,10 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
         'address',
         'consultationPriceCents',
         'depositCents',
+        'images',
+        'slogan',
+        'sloganHighlight',
+        'socials',
         'whatsappPhone',
       ]);
       expect(res.body.whatsappPhone).toBe('+59170000000');
@@ -109,7 +119,7 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
   });
 
   describe('anticipo', () => {
-    it('acepta el anticipo dentro de 10 a 20 Bs y deja auditoría con antes y después', async () => {
+    it('acepta el anticipo dentro de 10 a 30 Bs y deja auditoría con antes y después', async () => {
       const res = await admin().patch({ depositCents: 1500 }).expect(200);
       expect((res.body as ClinicSettings).depositCents).toBe(1500);
 
@@ -120,15 +130,15 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
       expect(rows[0].after_json.depositCents).toBe(1500);
     });
 
-    it('acepta exactamente 10 y 20 Bs', async () => {
+    it('acepta exactamente 10 y 30 Bs', async () => {
       await admin().patch({ depositCents: 1000 }).expect(200);
-      await admin().patch({ depositCents: 2000 }).expect(200);
+      await admin().patch({ depositCents: 3000 }).expect(200);
     });
 
-    it('rechaza 9,99 y 20,01 Bs (400)', async () => {
+    it('rechaza 9,99 y 30,01 Bs (400)', async () => {
       const low = await admin().patch({ depositCents: 999 }).expect(400);
-      expect(low.body.message).toBe('El anticipo debe estar entre 10 y 20 Bs.');
-      await admin().patch({ depositCents: 2001 }).expect(400);
+      expect(low.body.message).toBe('El anticipo debe estar entre 10 y 30 Bs.');
+      await admin().patch({ depositCents: 3001 }).expect(400);
       // no cambió nada
       const res = await admin().get();
       expect(res.body.depositCents).toBe(1000);
@@ -147,7 +157,7 @@ describe('configuración de la clínica (T-01, PostgreSQL real)', () => {
         ctx.db.query('UPDATE clinic_settings SET deposit_cents = 999'),
       ).rejects.toMatchObject({ driverError: { code: '23514' } });
       await expect(
-        ctx.db.query('UPDATE clinic_settings SET deposit_cents = 2001'),
+        ctx.db.query('UPDATE clinic_settings SET deposit_cents = 3001'),
       ).rejects.toMatchObject({ driverError: { code: '23514' } });
     });
   });

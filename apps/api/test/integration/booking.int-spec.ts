@@ -1,5 +1,6 @@
 import { todayInClinicTimeZone, type PublicBooking } from '@sistema-dental/contracts';
 import { startTestApp, TEST_WEB_ORIGIN, type TestApp } from './helpers';
+import { BookingNotifier } from '../../src/notifications/booking-notifier';
 import { insertPatient } from './patient-fixtures';
 
 /** Reserva pública (T-06) con PostgreSQL real, incluida la concurrencia. Datos inventados. */
@@ -95,6 +96,11 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
     }
   });
 
+  // Todas las pruebas salen de la misma IP: los intentos fallidos de una no deben bloquear otra.
+  beforeEach(async () => {
+    await ctx.db.query('DELETE FROM public_lookup_attempt');
+  });
+
   afterAll(async () => {
     await ctx?.close();
   });
@@ -157,6 +163,66 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
       .set('Cookie', cookie)
       .send({ depositCents: 1000 })
       .expect(200);
+  });
+
+  it('con anticipo de 30 Bs (V-32) la reserva y su paso de pago piden 30 Bs', async () => {
+    const admin = (depositCents: number) =>
+      ctx
+        .http()
+        .patch('/api/v1/admin/clinic-settings')
+        .set('Origin', TEST_WEB_ORIGIN)
+        .set('Cookie', cookie)
+        .send({ depositCents })
+        .expect(200);
+    await admin(3000);
+    try {
+      const res = await book(at(addDays(3), '11:00'), newPatient()).expect(201);
+      expect((res.body as PublicBooking).depositCents).toBe(3000);
+      const [row] = await ctx.db.query('SELECT deposit_cents FROM appointment WHERE id = $1', [
+        res.body.id,
+      ]);
+      expect(row.deposit_cents).toBe('3000');
+      const detail = await ctx.http().get(`/api/v1/appointments/${res.body.id}`).expect(200);
+      expect(detail.body.payment).toMatchObject({ depositCents: 3000 });
+    } finally {
+      await admin(1000);
+    }
+  });
+
+  it('avisa a la doctora (V-33) solo cuando la reserva se crea, y un fallo del aviso no la deshace', async () => {
+    const day = addDays(12);
+    await interval(day, '08:00', '10:00');
+    const notifier = ctx.app.get(BookingNotifier);
+    const spy = jest.spyOn(notifier, 'notifyNewBooking').mockResolvedValue(undefined);
+    try {
+      const patient = newPatient();
+      const res = await book(at(day, '08:00'), patient).expect(201);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith({
+        appointmentId: res.body.id,
+        patientName: expect.stringContaining(patient.firstSurname),
+        treatmentName: (res.body as PublicBooking).treatmentName,
+        startsAt: at(day, '08:00'),
+        depositCents: 1000,
+      });
+      // Ni CI, ni celular, ni correo en el aviso.
+      expect(JSON.stringify(spy.mock.calls[0])).not.toMatch(/@ejemplo|7100|4000/);
+      // La respuesta pública no gana campos nuevos.
+      expect(res.body).not.toHaveProperty('patientName');
+
+      spy.mockClear();
+      await book(at(day, '08:00'), newPatient()).expect(409); // franja ocupada
+      expect(spy).not.toHaveBeenCalled();
+
+      spy.mockRejectedValueOnce(new Error('Telegram caído'));
+      const ok = await book(at(day, '08:45'), newPatient()).expect(201);
+      const [row] = await ctx.db.query('SELECT status FROM appointment WHERE id = $1', [
+        ok.body.id,
+      ]);
+      expect(row.status).toBe('por_pagar');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   describe('franja', () => {
@@ -350,13 +416,13 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
     });
 
     it('celular inválido da 400', async () => {
-      await book(at(addDays(4), '11:00'), newPatient({ phone: 'abc' })).expect(400);
+      await book(at(addDays(11), '09:30'), newPatient({ phone: 'abc' })).expect(400);
       // Bolivia exige 8 dígitos
-      await book(at(addDays(4), '11:00'), newPatient({ phone: '7100123' })).expect(400);
+      await book(at(addDays(11), '09:30'), newPatient({ phone: '7100123' })).expect(400);
     });
 
     it('un adulto nuevo debe dar su CI', async () => {
-      const res = await book(at(addDays(4), '11:00'), newPatient({ ci: undefined })).expect(400);
+      const res = await book(at(addDays(11), '09:30'), newPatient({ ci: undefined })).expect(400);
       expect(res.body.message).toBe('Para registrarte necesitamos tu CI.');
     });
 
@@ -394,6 +460,39 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
         [rows[0].id],
       );
       expect(appt.patient_id).toBe(rows[0].id);
+    });
+
+    it('al volver, el correo escrito no cambia la ficha: queda en la cita para sus avisos (AUD-13)', async () => {
+      const id = await insertPatient(ctx.db, {
+        givenNames: 'Carla',
+        firstSurname: 'Sin Correo',
+        phone: '71250001',
+      });
+      const res = await book(at(addDays(9), '08:00'), {
+        kind: 'returning',
+        firstName: 'Carla',
+        firstSurname: 'Sin Correo',
+        phoneCountryCode: '591',
+        phone: '71250001',
+        email: 'escrito@ejemplo.test',
+      }).expect(201);
+      const [patient] = await ctx.db.query('SELECT email FROM patient WHERE id = $1', [id]);
+      expect(patient.email).toBeNull();
+      expect(JSON.stringify(res.body)).not.toContain('escrito@');
+
+      const canceled = await ctx
+        .http()
+        .post(`/api/v1/admin/appointments/${res.body.id}/cancel`)
+        .set('Origin', TEST_WEB_ORIGIN)
+        .set('Cookie', cookie)
+        .send({ reason: 'Prueba' })
+        .expect((r) => expect(r.status).toBeLessThan(300));
+      expect(canceled.body.notice).toBe('queued');
+      const [mail] = await ctx.db.query(
+        'SELECT recipient_email FROM email_notification WHERE appointment_id = $1',
+        [res.body.id],
+      );
+      expect(mail.recipient_email).toBe('escrito@ejemplo.test');
     });
 
     it('un menor que vuelve se reconoce con el celular de su apoderado', async () => {
@@ -496,12 +595,8 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
     const lookup = (body: object) =>
       ctx.http().post('/api/v1/appointments/lookup').set('Origin', TEST_WEB_ORIGIN).send(body);
 
-    beforeEach(async () => {
-      await ctx.db.query('DELETE FROM public_lookup_attempt');
-    });
-    afterAll(async () => {
-      await ctx.db.query('DELETE FROM public_lookup_attempt');
-    });
+    const failures = async () =>
+      (await ctx.db.query('SELECT count(*)::int AS n FROM public_lookup_attempt'))[0].n as number;
 
     it('cada «ya estoy registrado» sin coincidencias cuenta como intento fallido', async () => {
       await book(at(addDays(11), '09:30'), unknown(1)).expect(400);
@@ -511,7 +606,7 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
       expect(rows).toEqual([{ successful: false }]);
     });
 
-    it('tras 5 fallos se bloquea la reserva de quien vuelve y también «Mis consultas»', async () => {
+    it('tras 5 fallos se bloquean la reserva y «Mis consultas»', async () => {
       const p = newPatient({ phone: '71800099' });
       await register(p);
       for (let i = 1; i <= 5; i += 1) {
@@ -526,8 +621,68 @@ describe('reserva pública (T-06, PostgreSQL real)', () => {
         phoneCountryCode: '591',
         phone: p.phone,
       }).expect(429);
-      // El registro de pacientes nuevos no se bloquea
-      await book(at(addDays(11), '09:30'), newPatient()).expect(201);
+      // Tampoco se puede seguir probando como paciente nuevo (AUD-01)
+      await book(at(addDays(11), '09:30'), newPatient()).expect(429);
+    });
+
+    it('AUD-01: probar nombre y celular como paciente nuevo se bloquea tras 5 aciertos', async () => {
+      const p = newPatient();
+      await register(p);
+      for (let i = 1; i <= 5; i += 1) {
+        await book(at(addDays(11), '09:30'), { ...p, ci: `770000${i}` }).expect(409);
+      }
+      expect(await failures()).toBe(5);
+      const res = await book(at(addDays(11), '09:30'), { ...p, ci: '7700006' }).expect(429);
+      expect(res.body.message).toMatch(/Demasiados intentos/);
+    });
+
+    it('AUD-07: probar CI registrados también cuenta y se bloquea', async () => {
+      const ci = '7711001';
+      await insertPatient(ctx.db, {
+        givenNames: 'Dueño',
+        firstSurname: 'Del Ci',
+        phone: '71960001',
+        ci,
+      });
+      for (let i = 1; i <= 5; i += 1) {
+        await book(at(addDays(11), '09:30'), newPatient({ ci })).expect(400);
+      }
+      await book(at(addDays(11), '09:30'), newPatient({ ci })).expect(429);
+    });
+
+    it('con una franja ocupada la respuesta es igual exista o no el paciente o el CI', async () => {
+      const known = newPatient();
+      await register(known);
+      await insertPatient(ctx.db, {
+        givenNames: 'Otro',
+        firstSurname: 'Con Ci',
+        phone: '71960002',
+        ci: '7711002',
+      });
+      const taken = at(addDays(6), '08:00'); // ocupada en la prueba de concurrencia
+      const answers = [
+        await book(taken, { ...known, ci: '7711003' }),
+        await book(taken, newPatient({ ci: '7711002' })),
+        await book(taken, newPatient()),
+        await book(taken, returningOf(known)),
+        await book(taken, unknown(1)),
+      ].map((r) => [r.status, r.body.message]);
+      expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
+      expect(answers[0]![0]).toBe(409);
+      expect(await failures()).toBe(0);
+    });
+
+    it('intentos simultáneos como paciente nuevo no se saltan el límite', async () => {
+      const p = newPatient();
+      await register(p);
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          book(at(addDays(11), '09:30'), { ...p, ci: `772000${i}` }),
+        ),
+      );
+      const statuses = results.map((r) => r.status);
+      expect(statuses.filter((s) => s === 409)).toHaveLength(5);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(3);
     });
 
     it('los fallos de «Mis consultas» también bloquean la reserva de quien vuelve', async () => {

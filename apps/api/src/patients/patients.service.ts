@@ -20,6 +20,7 @@ import {
   type AdminPatient,
   type BookingPatientRequest,
   type NewBookingPatient,
+  type PhoneDialCode,
   type PatientWriteResponse,
   type ReturningBookingPatient,
 } from '@sistema-dental/contracts';
@@ -47,6 +48,18 @@ export const NEW_ALREADY_EXISTS =
   'Ya hay un paciente con ese nombre y celular. Si eres tú, elige "Sí, ya estoy registrado"; si no, escríbenos por WhatsApp.';
 export const WEB_REGISTRATION_FAILED = 'No pudimos registrar tus datos. Escríbenos por WhatsApp.';
 export const PATIENT_CI_CONSTRAINT = 'patient_ci_uq';
+
+/** Paciente de una reserva por WhatsApp (V-36): el celular es el número que escribe. */
+export interface WhatsappBookingPatient {
+  givenNames: string;
+  firstSurname: string;
+  secondSurname: string | null;
+  phoneCountryCode: PhoneDialCode;
+  phone: string;
+  isMinor: boolean;
+  guardianPhoneCountryCode: PhoneDialCode | null;
+  guardianPhone: string | null;
+}
 const GUARDIAN_REQUIRED = 'Un paciente menor de edad necesita el celular de su apoderado.';
 const GUARDIAN_IDENTITY_REQUIRED =
   'Un paciente menor de edad necesita el nombre y el CI de su apoderado.';
@@ -56,6 +69,31 @@ const BIRTH_FUTURE = 'La fecha de nacimiento no puede ser futura.';
 const MIN_BIRTH_YEAR = 1900;
 const PG_UNIQUE_VIOLATION = '23505';
 const SEARCH_LIMIT = 50;
+
+/** Celulares con los que «Mis consultas» encuentra al paciente: el suyo y el de su apoderado. */
+function phonesOf(patient: Patient): [string, string][] {
+  const phones: [string, string][] = [[patient.phoneCountryCode, patient.phone]];
+  if (patient.guardianPhoneCountryCode && patient.guardianPhone) {
+    phones.push([patient.guardianPhoneCountryCode, patient.guardianPhone]);
+  }
+  return phones;
+}
+
+/**
+ * Padre e hijo pueden llamarse igual y compartir celular. Son distintos si ambos tienen segundo
+ * apellido y no coincide, o si uno es menor y el otro no (con la fecha de nacimiento, si está).
+ */
+function isSamePerson(existing: Patient, incoming: Patient): boolean {
+  const minor = existing.birthDate
+    ? isMinorOn(existing.birthDate, todayInClinicTimeZone())
+    : existing.isMinor;
+  return (
+    minor === incoming.isMinor &&
+    (!existing.secondSurnameKey ||
+      !incoming.secondSurnameKey ||
+      existing.secondSurnameKey === incoming.secondSurnameKey)
+  );
+}
 
 export function isUniqueViolation(error: unknown): boolean {
   return (
@@ -279,10 +317,10 @@ export class PatientsService {
    * Reserva pública (T-06, V-27). `manager` es el de la transacción de la reserva.
    * - `returning`: se busca con la regla de «Mis consultas» (primer nombre o nombres + primer
    *   apellido + celular propio o del apoderado) y se bloquea la fila hasta el final de la
-   *   transacción. 0 coincidencias → 400; varias → 409. Solo se completa el correo si no tenía.
+   *   transacción. 0 coincidencias → 400; varias → 409. La ficha no se modifica.
    * - `new`: fecha de nacimiento obligatoria, CI obligatorio para adultos, menor con apoderado.
    *   Si ya hay un paciente que la regla de consulta confundiría con este → 409 (debe elegir
-   *   «Sí, ya estoy registrado»). Un CI repetido lo resuelve quien llama (error genérico).
+   *   «Sí, ya estoy registrado»). CI repetido → 400 genérico, sin decir que ese CI existe.
    */
   async findOrCreateForBooking(
     manager: EntityManager,
@@ -291,6 +329,93 @@ export class PatientsService {
     return input.kind === 'returning'
       ? this.findReturning(manager, input)
       : this.createFromWeb(manager, input);
+  }
+
+  /**
+   * Reserva por WhatsApp (V-36, PROPUESTA): solo nombre, el número de WhatsApp y, si es menor, el
+   * celular del apoderado. Se usa un paciente que ya existe SOLO si coincide con el número que
+   * escribe (WhatsApp lo autentica); el del apoderado es texto escrito y no prueba nada. Varios, o
+   * uno que es otra persona (otro segundo apellido, o uno menor y el otro no) → 409. Si no hay
+   * ninguno se crea con origen `whatsapp`, sin CI, correo ni fecha de nacimiento (la doctora los
+   * completa en la consulta), salvo que se confundiera con otro paciente → 409, igual que en la
+   * web. Un candado por (apellido, celular) ordena los pedidos simultáneos.
+   */
+  async findOrCreateForWhatsapp(
+    manager: EntityManager,
+    input: WhatsappBookingPatient,
+  ): Promise<Patient> {
+    const patient = new Patient();
+    patient.givenNames = input.givenNames;
+    patient.firstSurname = input.firstSurname;
+    patient.secondSurname = input.secondSurname;
+    patient.ci = null;
+    patient.phoneCountryCode = input.phoneCountryCode;
+    patient.phone = input.phone;
+    patient.email = null;
+    patient.birthDate = null;
+    patient.isMinor = input.isMinor;
+    patient.guardianPhoneCountryCode = input.isMinor ? input.guardianPhoneCountryCode : null;
+    patient.guardianPhone = input.isMinor ? input.guardianPhone : null;
+    patient.guardianName = null;
+    patient.guardianCi = null;
+    patient.origin = 'whatsapp';
+    patient.updatedBy = null;
+    applyRules(patient);
+
+    await this.lockIdentity(manager, patient);
+    const found = (await manager.query(
+      `SELECT p.id FROM patient p WHERE ${patientLookupSql('p', 1)} ORDER BY p.id LIMIT 2`,
+      [patient.givenNamesKey, patient.firstSurnameKey, patient.phoneCountryCode, patient.phone],
+    )) as { id: string }[];
+    if (found.length > 1) {
+      throw new ConflictException(RETURNING_AMBIGUOUS);
+    }
+    const repo = manager.getRepository(Patient);
+    if (found.length === 1) {
+      const existing = await repo.findOne({
+        where: { id: found[0]!.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (existing) {
+        if (!isSamePerson(existing, patient)) {
+          throw new ConflictException(RETURNING_AMBIGUOUS);
+        }
+        return existing;
+      }
+    }
+    await this.assertNoClash(manager, patient);
+    return repo.save(patient);
+  }
+
+  /** Candado por (apellido, celular): ordena los registros simultáneos; el segundo ve al primero. */
+  private async lockIdentity(manager: EntityManager, patient: Patient): Promise<void> {
+    const lockKeys = phonesOf(patient).map(
+      ([dial, phone]) => `${patient.firstSurnameKey}|${dial}|${phone}`,
+    );
+    for (const key of [...new Set(lockKeys)].sort()) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+    }
+  }
+
+  /**
+   * ¿Alguna forma de escribir su nombre en «Mis consultas» encontraría a otro paciente? Se revisa
+   * con su celular y con el del apoderado (la consulta acepta ambos). Si es así → 409.
+   */
+  private async assertNoClash(manager: EntityManager, patient: Patient): Promise<void> {
+    for (const [dial, phone] of phonesOf(patient)) {
+      const clash = (await manager.query(
+        `SELECT 1 FROM patient p
+          WHERE p.first_surname_key = $1
+            AND (p.first_given_name_key IN ($2, $3) OR p.given_names_key IN ($2, $3))
+            AND ((p.phone_country_code = $4 AND p.phone = $5)
+              OR (p.guardian_phone_country_code = $4 AND p.guardian_phone = $5))
+          LIMIT 1`,
+        [patient.firstSurnameKey, patient.firstGivenNameKey, patient.givenNamesKey, dial, phone],
+      )) as unknown[];
+      if (clash.length > 0) {
+        throw new ConflictException(NEW_ALREADY_EXISTS);
+      }
+    }
   }
 
   private async findReturning(
@@ -319,10 +444,8 @@ export class PatientsService {
     if (!existing) {
       throw new BadRequestException(RETURNING_NOT_FOUND);
     }
-    if (!existing.email) {
-      existing.email = input.email;
-      await repo.save(existing);
-    }
+    // El correo escrito no se guarda en la ficha: nombre y celular no prueban de quién es. Queda en
+    // la cita (`contact_email`) para sus avisos; el de la ficha lo pone la doctora.
     return existing;
   }
 
@@ -350,30 +473,15 @@ export class PatientsService {
     if (!patient.isMinor && patient.ci === null) {
       throw new BadRequestException(CI_REQUIRED);
     }
-    // ¿Alguna forma de escribir su nombre en «Mis consultas» encontraría a otro paciente? Se
-    // revisa con su celular y con el del apoderado (la consulta acepta ambos). Un candado por
-    // (apellido, celular) ordena los registros simultáneos: el segundo ve al primero.
-    const phones: [string, string][] = [[patient.phoneCountryCode, patient.phone]];
-    if (patient.guardianPhoneCountryCode && patient.guardianPhone) {
-      phones.push([patient.guardianPhoneCountryCode, patient.guardianPhone]);
-    }
-    const lockKeys = phones.map(([dial, phone]) => `${patient.firstSurnameKey}|${dial}|${phone}`);
-    for (const key of [...new Set(lockKeys)].sort()) {
-      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
-    }
-    for (const [dial, phone] of phones) {
-      const clash = (await manager.query(
-        `SELECT 1 FROM patient p
-          WHERE p.first_surname_key = $1
-            AND (p.first_given_name_key IN ($2, $3) OR p.given_names_key IN ($2, $3))
-            AND ((p.phone_country_code = $4 AND p.phone = $5)
-              OR (p.guardian_phone_country_code = $4 AND p.guardian_phone = $5))
-          LIMIT 1`,
-        [patient.firstSurnameKey, patient.firstGivenNameKey, patient.givenNamesKey, dial, phone],
-      )) as unknown[];
-      if (clash.length > 0) {
-        throw new ConflictException(NEW_ALREADY_EXISTS);
-      }
+    await this.lockIdentity(manager, patient);
+    await this.assertNoClash(manager, patient);
+    // Se mira antes de insertar para que la transacción siga sana y quien llama pueda contar el
+    // intento. La restricción de la base cubre dos registros simultáneos con el mismo CI.
+    if (
+      patient.ci !== null &&
+      (await manager.getRepository(Patient).existsBy({ ci: patient.ci }))
+    ) {
+      throw new BadRequestException(WEB_REGISTRATION_FAILED);
     }
     return manager.getRepository(Patient).save(patient);
   }

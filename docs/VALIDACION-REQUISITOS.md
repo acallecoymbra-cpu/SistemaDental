@@ -8,7 +8,7 @@
 - Actores: **un dentista** (único usuario autenticado interno) y **paciente sin cuenta**, identificado con nombre y celular sin código de verificación (V-01).
 - Inicios de consulta cada **45 minutos** (V-05); cada consulta dura **30 a 45 min** y el sistema reserva una franja fija de **45 min** (V-20). Intervalos de atención configurables por fecha.
 - Sin citas el mismo día: la fecha más cercana es el **día siguiente** (V-05).
-- Precio de consulta **30 Bs**; anticipo **único** para todas las consultas, configurable entre **10 y 20 Bs**, pagado por **QR** que el dentista entrega y actualiza (V-06). Saldo en clínica: PROPUESTA.
+- Precio de consulta **30 Bs**; anticipo **único** para todas las consultas, configurable entre **10 y 30 Bs** (antes 10–20; V-32, PROPUESTA), pagado por **QR** que el dentista entrega y actualiza (V-06). Saldo en clínica: PROPUESTA.
 - El paciente entrega **número de comprobante**; el dentista lo compara con su cuenta y confirma manualmente (V-07).
 - **Reserva tipo butaca de cine (V-21):** al reservar, el horario queda apartado para ese paciente durante **8 minutos** como máximo para pagar y entregar el comprobante; nadie más puede reservarlo. Sin comprobante a los 8 min, la reserva se cancela y el horario se libera. Con comprobante, el horario sigue apartado hasta que el dentista confirme (V-17). Cambia la regla del Word, que solo bloqueaba al confirmar.
 - **Cinco estados** (V-08, V-22): `por_pagar` → `confirmada` → `completada` o `no_asistio`; `por_pagar` y `confirmada` pueden pasar a `cancelada`. Se elimina `pago_en_revision`. Saldo (30 Bs menos el anticipo) se paga en el consultorio el día de la consulta (V-23).
@@ -36,7 +36,7 @@
 | RF-12 | Chat web | CU-04 | Sin regla ⇒ respuesta de fallback y WhatsApp |
 | RF-13 | Autenticación | CU-05 | 5 fallos ⇒ 15 min, inactividad 30 min |
 | RF-14 | Horarios | CU-06 | CRUD intervalos por fecha, respetar confirmadas |
-| RF-15 | Tratamientos / configuración | CU-07 | Alta/edición/activar/desactivar; anticipo único global 10–20 Bs; QR vigente |
+| RF-15 | Tratamientos / configuración | CU-07 | Alta/edición/activar/desactivar; anticipo único global 10–30 Bs (V-32); QR vigente |
 | RF-16 | Agenda | CU-08 | Día/semana + filtros y detalle |
 | RF-17 | Confirmación del pago | CU-09 | `por_pagar` con comprobante → `confirmada`; bloqueo transaccional + autor/fecha |
 | RF-18 | Confirmación del pago | CU-09 | Nunca dos confirmadas solapadas, sin botón rechazar |
@@ -173,12 +173,65 @@ Todos los valores de esta tabla quedaron **aprobados por el cliente** el 2026-11
 | V-30 | Costos y «a cuenta» en el plan de tratamiento | Fuera: el plan solo lista pieza, hallazgo y tratamiento. | ACEPTADA (desarrolladora) | Consistente con V-23 |
 | V-31 | Anamnesis con preguntas Sí/No, motivo de consulta, antecedentes familiares (Padre, Madre, Otros), signos vitales (P/A, pulso, T°) y estado bucal (cepillo, técnica, cepillado mañana/tarde/noche, estado general) | Sí, según el diseño. La **lista de preguntas Sí/No la enviará el consultorio**. | ACEPTADA; preguntas PENDIENTES | `ANAMNESIS_QUESTIONS` vacío hasta recibir la lista |
 
+### 6.6 Rango del anticipo (2026-12-14)
+
+**Procedencia:** pedido directo en sesión de Claude Code (2026-12-14): «change the anticipo from 10 to 30». Claude Code no vio confirmación del cliente: se registra como PROPUESTA.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-32 | ¿Anticipo de 30 Bs? (V-06 fijaba 10–20 Bs) | El rango pasa a 10–30 Bs; sigue sin poder superar el precio de la consulta. Con 30 Bs el anticipo cubre toda la consulta y no queda saldo en el consultorio (V-23). | PROPUESTA | `DEPOSIT_MAX_CENTS = 3000`; migración `1765900000000-WidenDepositRangeToThirty`; mensaje «entre 10 y 30 Bs» |
+
+### 6.7 Aviso de reservas por Telegram (2026-12-14)
+
+**Procedencia:** pedido directo en sesión de Claude Code (2026-12-14): bot de Telegram que avise cuando un paciente reserva. Claude Code no vio confirmación del cliente: se registra como PROPUESTA.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-33 | ¿Avisar a la doctora cuando un paciente reserva en línea? | Mensaje de un bot de Telegram a un chat configurado, tras confirmar la reserva `por_pagar` y sin esperarlo: si Telegram falla, la reserva sigue. Lleva nombre del paciente, tratamiento, fecha y anticipo; **no** CI, celular ni correo. Solo aviso a la doctora: no escribe al paciente ni reemplaza WhatsApp. | PROPUESTA | `notifications/booking-notifier.ts`; variables `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (secretos, solo en `.env`) y `TELEGRAM_NOTIFICATIONS`; sin cambios de base de datos. El nombre del paciente pasa por servidores de Telegram: confirmar con el cliente. |
+
+### 6.8 Asistente con IA en el chat del portal (2026-12-16)
+
+**Procedencia:** pedido directo en sesión de Claude Code (2026-12-16), con plan aprobado por la propietaria (modelo Claude Haiku 5.5; las preguntas de diagnóstico o medicamentos tampoco llegan al modelo). Claude Code no vio confirmación del cliente: se registra como PROPUESTA. **RF-10 no se reescribe**: el chat por reglas sigue siendo el comportamiento vigente y el que se usa con el asistente apagado.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-34 | ¿El chat del portal puede responder con IA? | Opcional y **apagado por defecto** (`ASSISTANT_ENABLED=false`). Encendido: responde en español, de «tú», solo con datos que dan herramientas de **solo lectura** (tratamientos activos, datos del consultorio, días y horarios libres) y muestra tarjetas con botones que arma y valida el servidor; el botón abre `/reservar` con tratamiento y horario elegidos, y `/reservar` los vuelve a validar. No crea, cancela ni reprograma citas; no ve pacientes, «Mis consultas», pagos ni historia clínica; no diagnostica ni recomienda medicamentos (urgencias y esas preguntas se responden por reglas **antes** del modelo). Antes de enviar, el servidor reemplaza correos, teléfonos y CI probables. Aviso visible: respuestas con IA, pueden tener errores, las procesa un proveedor externo, no escribir datos personales ni médicos. Si el proveedor falla, tarda o se agota el presupuesto del día, responde el chat por reglas. | PROPUESTA | `apps/api/src/assistant/` (ver su `MODULE.md`), `ChatWidget`, prefill de `/reservar`; sin migraciones, sin roles nuevos y sin cambios en la lógica de reserva. El texto que escribe el paciente pasa por el proveedor de IA (Anthropic): confirmar con el cliente el aviso de privacidad, el proveedor, el costo y un tope de gasto. |
+
+### 6.9 Bot de WhatsApp con el asistente (2026-12-18)
+
+**Procedencia:** pedido directo de la propietaria en sesión de Claude Code (2026-12-18), con una guía de referencia de otro proyecto. Claude Code no vio confirmación del cliente: se registra como PROPUESTA. Excepción explícita a la regla «sin WhatsApp API» de `AGENTS.md`, pedida por la propietaria; queda apagado por defecto.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-35 | ¿El asistente puede atender por WhatsApp? | Fase 1, **apagada por defecto** (`WHATSAPP_ENABLED=false`, necesita el asistente encendido): webhook de la Cloud API de Meta con firma verificada; el mismo asistente de V-34 responde por WhatsApp y manda botones con enlace a `/reservar`. **No reserva** desde WhatsApp, no manda recordatorios ni escribe primero al paciente. | PROPUESTA | `apps/api/src/assistant/whatsapp/` (ver su `MODULE.md`); sin migraciones ni cambios en la reserva. Requiere cuenta de Meta, número del consultorio, servidor público con TLS y aceptar que los mensajes pasan por Meta y por el proveedor de IA. |
+
+### 6.10 Reservar desde WhatsApp (2026-12-21)
+
+**Procedencia:** pedido directo de la propietaria en sesión de Claude Code (2026-12-21: «make it able to do a booking like the website»; solo nombre completo y, si es menor, el celular del apoderado). Sin confirmación del cliente: PROPUESTA, apagada por defecto.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-36 | ¿Se puede reservar desde WhatsApp? | Sí, apagado por defecto (`WHATSAPP_BOOKING_ENABLED=false`). El **servidor** conduce el flujo paso a paso con listas y botones (tratamiento → nombres → apellidos → ¿menor? → celular del apoderado → día → hora → reserva de 8 min → QR → comprobante); el modelo de IA no reserva ni ve esos datos. Mismas reglas que la web. El paciente nuevo se crea con origen `whatsapp`, **sin CI, correo ni fecha de nacimiento** (la doctora los completa); el celular es el número de WhatsApp. | PROPUESTA | Cambia V-02 (fecha de nacimiento) y V-26 (CI de adultos) **solo para este canal**. Migración del origen. Los datos del paciente pasan por Meta. Ver `apps/api/src/assistant/whatsapp/MODULE.md`, ADR-015. |
+
+### 6.11 Marca del portal configurable (2026-12-21)
+
+**Procedencia:** pedido directo de la propietaria en sesión de Claude Code (2026-12-21: hacer configurable desde el panel la foto de portada, el ícono, el logo, el eslogan, las redes, el anticipo y el teléfono). Imágenes en la base y redes Facebook, Instagram y TikTok: decisiones de la propietaria. Sin confirmación del cliente: PROPUESTA.
+
+| # | Punto | Respuesta | Estado | Impacto |
+|---|---|---|---|---|
+| V-37 | ¿La doctora puede cambiar la marca del portal? | Sí, en Configuración: eslogan (y parte destacada), enlaces de Facebook, Instagram y TikTok, y foto de portada, logo e ícono (PNG/JPG/WebP; 2 MB, 1 MB y 512 KB). Sin valor propio se usa lo del sitio. El anticipo y el WhatsApp ya eran configurables (T-01, V-32). Con foto de portada propia no se muestra el rótulo «IMAGEN ILUSTRATIVA». | PROPUESTA | Migración `1766100000000`; tabla `clinic_image`. Ver `apps/api/src/clinic/MODULE.md`, ADR-016. |
+
 ## 7. Preguntas que siguen abiertas
 
 1. Lista de preguntas Sí/No de la anamnesis (V-31) y si Padre/Madre/Otros son texto libre (hoy) o preguntas.
 1b. Del odontograma (`ODONTOGRAMA-T16.md` §9): código K («Pulpo pulpar», ¿pólipo?), Z1–Z4 como subtipos de Z, dentición mixta, definición de CPO-D (hoy no se calcula) y colores. Mientras tanto: una cara admite un solo código y una pieza puede tener varios códigos distintos.
+1c. Confirmar con el cliente el anticipo de 30 Bs (V-32) y qué decir del saldo cuando el anticipo cubre toda la consulta (hoy `/reserva/[id]` y Configuración dicen que el saldo se paga en el consultorio).
 2. Confirmar con el cliente que el sistema reserva siempre 45 min por consulta, aunque algunas duren 30 (V-20).
 3. Confirmar que, si el paciente paga pero no entrega el comprobante en 8 min, la reserva se cae y lo resuelve por WhatsApp con el dentista (V-21, riesgo 2).
 4. Propuestas aún sin confirmar: revisión de fichas migradas por el dentista (V-11b).
+5. Asistente con IA en el chat (V-34): ¿se activa?; aprobar el texto del aviso, el uso de un proveedor externo (Anthropic) con el texto del paciente, el tope diario de gasto y si RF-10 debe mencionarlo.
+6. Bot de WhatsApp (V-35): ¿se activa?; número del consultorio, quién administra la cuenta de Meta, costo y aviso de privacidad (Meta y proveedor de IA); fases siguientes (reservar desde WhatsApp, recordatorios con plantillas y consentimiento).
+7. Reservar desde WhatsApp (V-36): ¿se acepta reservar sin CI, correo ni fecha de nacimiento por este canal?; ¿quién completa esos datos y cuándo?; aviso de privacidad (nombre y celular pasan por Meta).
+8. Marca del portal (V-37): ¿la doctora usará fotos reales del consultorio en la portada (y quién confirma que no muestran pacientes)?; ¿hacen falta otras redes?
 
 Hasta responderlas, las decisiones correspondientes se marcan `PENDIENTE` o `PROPUESTA` y no se consolidan como contrato.

@@ -23,18 +23,45 @@ import {
 import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
 import { AuditService, RequestContext } from '../audit/audit.service';
 import { IdempotencyService, requestHash } from '../common/idempotency.service';
+import { BookingNotifier } from '../notifications/booking-notifier';
 import {
+  NEW_ALREADY_EXISTS,
   PATIENT_CI_CONSTRAINT,
   PatientsService,
   RETURNING_NOT_FOUND,
   WEB_REGISTRATION_FAILED,
   isUniqueViolation,
+  type WhatsappBookingPatient,
   violatedConstraint,
 } from '../patients/patients.service';
 import { AppointmentHoldsService, HOLD_EXPIRED_REASON } from './appointment-holds.service';
 import { PublicBookingLimitsService } from './public-booking-limits.service';
 import { BLOCKED, PublicLookupService } from './public-lookup.service';
+import type { Patient } from '../patients/patient.entity';
 import type { CreatePublicBookingDto, SubmitPaymentProofDto } from './booking.dto';
+
+/** Reserva por WhatsApp (V-36): franja elegida y paciente según `findOrCreateForWhatsapp`. */
+export interface WhatsappBookingRequest {
+  treatmentId: string;
+  startsAt: string;
+  patient: WhatsappBookingPatient;
+}
+
+/** Reserva creada, o el error que se lanza DESPUÉS de confirmar la transacción. */
+type BookOutcome = (PublicBooking & { patientName: string }) | HttpException;
+
+/**
+ * Respuestas de la reserva web que dicen si unos datos son o no de un paciente. Cuentan como
+ * intento fallido de «Mis consultas» (RF-09): sin eso, servirían para adivinar sin límite.
+ */
+const COUNTED_REJECTIONS = [RETURNING_NOT_FOUND, NEW_ALREADY_EXISTS, WEB_REGISTRATION_FAILED];
+
+/** La respuesta pública de la reserva, sin el nombre del paciente (solo lo usa el aviso). */
+function withoutPatientName(booking: PublicBooking & { patientName: string }): PublicBooking {
+  const copy: Partial<PublicBooking & { patientName: string }> = { ...booking };
+  delete copy.patientName;
+  return copy as PublicBooking;
+}
 
 const NO_TREATMENT = BOOKING_NO_TREATMENT;
 const SLOT_UNAVAILABLE = BOOKING_SLOT_UNAVAILABLE;
@@ -68,6 +95,7 @@ function pgCode(error: unknown): string | undefined {
  * 1. el tratamiento existe y está activo;
  * 2. la franja es una de las que ofrece `GET /availability/slots` (grilla de 45 min dentro
  *    de un intervalo, desde mañana en La Paz);
+ *    y está libre (se mira antes que al paciente, para no revelar nada con una ocupada);
  * 3. el paciente se reconoce o se crea, y se bloquea su fila (sus reservas simultáneas se ordenan);
  *    Antes, el origen (hash de la IP) no debe pasar sus topes (`PublicBookingLimitsService`);
  * 4. máximo 3 pendientes por paciente;
@@ -85,6 +113,7 @@ export class AppointmentsService {
     private readonly lookups: PublicLookupService,
     private readonly bookingLimits: PublicBookingLimitsService,
     private readonly idempotency: IdempotencyService,
+    private readonly notifier: BookingNotifier,
   ) {}
 
   /**
@@ -129,21 +158,55 @@ export class AppointmentsService {
     ctx: RequestContext,
     onCreated?: OnBookingCreated,
   ): Promise<PublicBooking> {
+    return this.run(ctx, (manager) => this.book(manager, dto, ctx, onCreated));
+  }
+
+  /**
+   * Reserva por WhatsApp (V-36, PROPUESTA): las MISMAS reglas y la misma transacción que la web
+   * (franja ofrecida, 3 pendientes, 8 minutos, restricción de superposición, aviso a la doctora),
+   * con origen `whatsapp` y el paciente de `PatientsService.findOrCreateForWhatsapp`. También los
+   * mismos topes y el mismo límite de intentos, contados por el número que escribe.
+   */
+  async createWhatsappBooking(
+    input: WhatsappBookingRequest,
+    ctx: RequestContext,
+  ): Promise<PublicBooking> {
+    const { phoneCountryCode, phone } = input.patient;
+    const origin = this.lookups.originOfWhatsapp(phoneCountryCode, phone);
+    return this.run(ctx, (manager) =>
+      this.bookWithinLimits(manager, origin, ctx, () =>
+        this.insertBooking(manager, input, ctx, 'whatsapp', null, () =>
+          this.patients.findOrCreateForWhatsapp(manager, input.patient),
+        ),
+      ),
+    );
+  }
+
+  private async run(
+    _ctx: RequestContext,
+    attemptOnce: (manager: EntityManager) => Promise<BookOutcome>,
+  ): Promise<PublicBooking> {
     // Dos personas nuevas con el mismo nombre y celular a la vez: una pierde la carrera al
     // crear al paciente; se repite una vez y ya lo encuentra.
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const outcome = await this.dataSource.transaction((manager) =>
-          this.book(manager, dto, ctx, onCreated),
-        );
+        const outcome = await this.dataSource.transaction(attemptOnce);
         // Los errores del límite se lanzan DESPUÉS de confirmar, para no deshacer el intento.
-        if (outcome === 'blocked') {
-          throw new HttpException(BLOCKED, HttpStatus.TOO_MANY_REQUESTS);
+        if (outcome instanceof HttpException) {
+          throw outcome;
         }
-        if (outcome === 'not_found') {
-          throw new BadRequestException(RETURNING_NOT_FOUND);
-        }
-        return outcome;
+        const { patientName, ...booking } = outcome;
+        // Aviso a la doctora DESPUÉS de confirmar y sin esperarlo: si falla, la reserva sigue.
+        void this.notifier
+          .notifyNewBooking({
+            appointmentId: booking.id,
+            patientName,
+            treatmentName: booking.treatmentName,
+            startsAt: booking.startsAt,
+            depositCents: booking.depositCents,
+          })
+          .catch(() => undefined);
+        return booking;
       } catch (error) {
         // CI repetido: error genérico, sin revelar que ese CI existe.
         if (isUniqueViolation(error) && violatedConstraint(error) === PATIENT_CI_CONSTRAINT) {
@@ -165,17 +228,75 @@ export class AppointmentsService {
     dto: CreatePublicBookingDto,
     ctx: RequestContext,
     onCreated?: OnBookingCreated,
-  ): Promise<PublicBooking | 'blocked' | 'not_found'> {
-    // «Ya estoy registrado» comparte el límite de intentos de «Mis consultas» (RF-09): mismo
-    // origen, mismo candado y mismo bloqueo.
-    const returning = dto.patient.kind === 'returning';
-    const origin = this.lookups.originOf(ctx);
-    if (returning && (await this.lookups.lockAndCheckBlocked(manager, origin))) {
-      return 'blocked';
+  ): Promise<BookOutcome> {
+    const patient = dto.patient as unknown as BookingPatientRequest;
+    const contactEmail = patient.kind === 'returning' ? patient.email : null;
+    return this.bookWithinLimits(manager, this.lookups.originOf(ctx), ctx, async () => {
+      const created = await this.insertBooking(manager, dto, ctx, 'web', contactEmail, () =>
+        this.patients.findOrCreateForBooking(manager, patient),
+      );
+      // La clave de idempotencia se completa en esta misma transacción, con la respuesta SIN el
+      // nombre del paciente (solo lo usa el aviso a la doctora).
+      await onCreated?.(manager, withoutPatientName(created));
+      return created;
+    });
+  }
+
+  /** Reserva con los topes y el límite de intentos del `origin` (IP o número de WhatsApp). */
+  private async bookWithinLimits(
+    manager: EntityManager,
+    origin: string,
+    ctx: RequestContext,
+    insert: () => Promise<PublicBooking & { patientName: string }>,
+  ): Promise<BookOutcome> {
+    // La reserva, de quien vuelve o de alguien nuevo, comparte el límite de intentos de «Mis
+    // consultas» (RF-09): mismo origen, mismo candado y mismo bloqueo.
+    if (await this.lookups.lockAndCheckBlocked(manager, origin)) {
+      return new HttpException(BLOCKED, HttpStatus.TOO_MANY_REQUESTS);
     }
     // Antes de crear al paciente: un origen que abusa no deja registros basura (F7 · API6).
     await this.bookingLimits.assertWithinLimits(manager, origin);
 
+    try {
+      const created = await insert();
+      await this.bookingLimits.record(manager, origin, created.id);
+      return created;
+    } catch (error) {
+      if (error instanceof HttpException && COUNTED_REJECTIONS.includes(error.message)) {
+        // Hasta aquí la transacción solo leyó: se confirma con el intento fallido registrado.
+        await this.lookups.registerFailure(manager, origin, ctx);
+        return error;
+      }
+      throw error;
+    }
+  }
+
+  /** ¿Otra cita ocupa la franja? Las reservas vencidas no cuentan (ver `releaseExpired`). */
+  private async isSlotTaken(manager: EntityManager, startsAt: string): Promise<boolean> {
+    const taken = await manager.query<unknown[]>(
+      `SELECT 1 FROM appointment a
+        WHERE a.status <> 'cancelada'
+          AND tstzrange(a.starts_at, a.ends_at, '[)') &&
+              tstzrange($1::timestamptz, $1::timestamptz + make_interval(mins => $2::int), '[)')
+          AND NOT (a.status = 'por_pagar' AND a.hold_expires_at IS NOT NULL
+                   AND a.hold_expires_at < now()
+                   AND NOT EXISTS (SELECT 1 FROM payment_proof pp WHERE pp.appointment_id = a.id))
+        LIMIT 1`,
+      [startsAt, SLOT_MINUTES],
+    );
+    return taken.length > 0;
+  }
+
+  /** Pasos comunes de la reserva (web y WhatsApp), dentro de la transacción `manager`. */
+  private async insertBooking(
+    manager: EntityManager,
+    request: { treatmentId: string; startsAt: string },
+    ctx: RequestContext,
+    channel: 'web' | 'whatsapp',
+    contactEmail: string | null,
+    resolvePatient: () => Promise<Patient>,
+  ): Promise<PublicBooking & { patientName: string }> {
+    const dto = request;
     const [treatment] = await manager.query<{ id: string; name: string }[]>(
       'SELECT id, name FROM treatment WHERE id = $1 AND active = true',
       [dto.treatmentId],
@@ -202,24 +323,14 @@ export class AppointmentsService {
       throw new ConflictException(SLOT_UNAVAILABLE);
     }
 
-    let patient;
-    try {
-      patient = await this.patients.findOrCreateForBooking(
-        manager,
-        dto.patient as unknown as BookingPatientRequest,
-      );
-    } catch (error) {
-      if (
-        returning &&
-        error instanceof BadRequestException &&
-        error.message === RETURNING_NOT_FOUND
-      ) {
-        // Hasta aquí la transacción solo leyó: se confirma con el intento fallido registrado.
-        await this.lookups.registerFailure(manager, origin, ctx);
-        return 'not_found';
-      }
-      throw error;
+    // Antes de mirar al paciente: con una franja ocupada la respuesta es siempre la misma, así
+    // nadie la usa para probar datos sin gastar intentos. La restricción de la base sigue
+    // decidiendo si dos personas piden la misma franja a la vez.
+    if (await this.isSlotTaken(manager, dto.startsAt)) {
+      throw new ConflictException(SLOT_UNAVAILABLE);
     }
+
+    const patient = await resolvePatient();
 
     const [counted] = await manager.query<{ pending: string }[]>(
       `SELECT count(*) AS pending FROM appointment
@@ -244,29 +355,38 @@ export class AppointmentsService {
       { id: string; starts_at: Date; ends_at: Date; hold_expires_at: Date }[]
     >(
       `INSERT INTO appointment (patient_id, treatment_id, starts_at, ends_at, status,
-                                deposit_cents, origin, hold_expires_at)
+                                deposit_cents, origin, hold_expires_at, contact_email)
        VALUES ($1, $2, $3::timestamptz, $3::timestamptz + make_interval(mins => $4::int),
-               'por_pagar', $5, 'web', now() + make_interval(mins => $6::int))
+               'por_pagar', $5, $7, now() + make_interval(mins => $6::int), $8)
        RETURNING id, starts_at, ends_at, hold_expires_at`,
-      [patient.id, treatment.id, dto.startsAt, SLOT_MINUTES, depositCents, BOOKING_HOLD_MINUTES],
+      [
+        patient.id,
+        treatment.id,
+        dto.startsAt,
+        SLOT_MINUTES,
+        depositCents,
+        BOOKING_HOLD_MINUTES,
+        channel,
+        // Solo si la ficha no tiene correo: para los avisos de ESTA cita.
+        patient.email ? null : contactEmail,
+      ],
     );
     if (!row) {
       throw new ConflictException(SLOT_UNAVAILABLE);
     }
-    await this.bookingLimits.record(manager, origin, row.id);
     await this.audit.record(
       {
         actorKind: 'anonymous',
         entityType: 'appointment',
         entityId: row.id,
         action: 'appointment_created',
-        after: { origin: 'web', status: 'por_pagar', treatmentId: treatment.id },
+        after: { origin: channel, status: 'por_pagar', treatmentId: treatment.id },
       },
       ctx,
       manager,
     );
 
-    const booking: PublicBooking = {
+    return {
       id: row.id,
       status: 'por_pagar',
       startsAt: new Date(row.starts_at).toISOString(),
@@ -276,10 +396,8 @@ export class AppointmentsService {
       depositCents,
       paymentQrRef: settings?.payment_qr_ref ?? null,
       whatsappPhone: settings?.whatsapp_phone ?? null,
+      patientName: patient.fullName,
     };
-    // La clave de idempotencia se completa en esta misma transacción (trampa de NÁCAR).
-    await onCreated?.(manager, booking);
-    return booking;
   }
 
   /**
@@ -394,6 +512,12 @@ export class AppointmentsService {
         if (!proof) {
           throw new ConflictException(NOT_PENDING);
         }
+        // Quita el plazo: si el vencimiento ya esperaba esta fila, al continuar vuelve a mirarla y
+        // no la cancela. Sin cambiar la fila, seguiría con su foto anterior al comprobante.
+        await manager.query(
+          'UPDATE appointment SET hold_expires_at = NULL, updated_at = now() WHERE id = $1',
+          [id],
+        );
         await this.audit.record(
           {
             actorKind: 'anonymous',
