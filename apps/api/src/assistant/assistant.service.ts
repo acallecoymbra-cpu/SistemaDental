@@ -22,6 +22,8 @@ import { ASSISTANT_TOOLS, dayText, type AssistantToolbox } from './assistant.too
 import {
   LlmError,
   type LlmProvider,
+  type LlmRequest,
+  type LlmResponse,
   type LlmToolResultBlock,
   type LlmToolUseBlock,
 } from './llm/llm-provider';
@@ -67,7 +69,12 @@ export class AssistantService {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  async handle(sessionId: string | undefined, rawText: string): Promise<AssistantReply> {
+  /** `visitor`: IP (o bloque IPv6) o número que escribe; solo como llave en memoria del gasto. */
+  async handle(
+    sessionId: string | undefined,
+    rawText: string,
+    visitor: string,
+  ): Promise<AssistantReply> {
     const text = rawText.trim();
     const session = (sessionId ? this.sessions.find(sessionId) : null) ?? this.sessions.create();
     const context = await this.ruleContext();
@@ -79,8 +86,10 @@ export class AssistantService {
     if (session.userTurns >= this.limits.maxUserTurns) {
       return this.handoff(session, context);
     }
-    if (this.budget.exhausted()) {
-      this.logger.warn('Presupuesto diario de tokens agotado: responde el chat por reglas.');
+    if (this.budget.exhausted(visitor)) {
+      this.logger.warn(
+        'Presupuesto de tokens agotado (del día o del visitante): responde el chat por reglas.',
+      );
       return this.fromRules(session, rules);
     }
 
@@ -103,16 +112,29 @@ export class AssistantService {
 
     try {
       for (let round = 0; round < this.limits.maxToolRounds; round++) {
-        const res = await this.llm.complete(
-          {
-            system,
-            messages: session.messages,
-            tools: ASSISTANT_TOOLS,
-            maxTokens: this.limits.maxOutputTokens,
-          },
-          deadline,
-        );
-        this.budget.add(res.usage.inputTokens + res.usage.outputTokens);
+        const request: LlmRequest = {
+          system,
+          messages: session.messages,
+          tools: ASSISTANT_TOOLS,
+          maxTokens: this.limits.maxOutputTokens,
+        };
+        const estimate = estimateTokens(request);
+        const settle = this.budget.reserve(visitor, estimate);
+        if (!settle) {
+          failure = 'budget';
+          break;
+        }
+        let res: LlmResponse;
+        try {
+          res = await this.llm.complete(request, deadline);
+        } catch (error) {
+          // Si se cortó por tiempo, el proveedor pudo haberla cobrado: queda el costo estimado.
+          const timedOut =
+            deadline.aborted || (error instanceof LlmError && error.kind === 'timeout');
+          settle(timedOut ? estimate : 0);
+          throw error;
+        }
+        settle(res.usage.inputTokens + res.usage.outputTokens);
         session.messages.push({
           role: 'assistant',
           content: res.content,
@@ -221,6 +243,12 @@ export class AssistantService {
       cards: [],
     };
   }
+}
+
+/** Costo máximo aproximado de una llamada: ~3 caracteres por token de entrada + toda la salida. */
+function estimateTokens(request: LlmRequest): number {
+  const { system, messages, tools, maxTokens } = request;
+  return Math.ceil(JSON.stringify({ system, messages, tools }).length / 3) + maxTokens;
 }
 
 /** Caracteres de control y de dirección del texto (pueden ocultar o invertir lo que se ve). */

@@ -1,6 +1,7 @@
 import { envValidationSchema } from './env.validation';
 
 const base = {
+  NODE_ENV: 'development',
   DATABASE_URL: 'postgres://u:p@localhost:5432/db',
   WEB_ORIGINS: 'http://localhost:3000',
 };
@@ -12,6 +13,13 @@ function validate(env: Record<string, string>) {
 describe('validación de variables de entorno', () => {
   it('acepta la configuración mínima de desarrollo', () => {
     expect(validate(base).error).toBeUndefined();
+  });
+
+  it('sin NODE_ENV, o con un valor desconocido, no arranca (AUD-15)', () => {
+    const { DATABASE_URL, WEB_ORIGINS } = base;
+    const { error } = validate({ DATABASE_URL, WEB_ORIGINS });
+    expect(error?.message).toContain('Falta NODE_ENV');
+    expect(validate({ ...base, NODE_ENV: 'prod' }).error).toBeDefined();
   });
 
   it('en desarrollo acepta AUDIT_IP_SALT vacía', () => {
@@ -26,7 +34,9 @@ describe('validación de variables de entorno', () => {
   });
 
   it('exige WEB_ORIGINS con http(s) y rechaza valores inválidos', () => {
-    expect(validate({ DATABASE_URL: base.DATABASE_URL }).error).toBeDefined();
+    expect(
+      validate({ NODE_ENV: base.NODE_ENV, DATABASE_URL: base.DATABASE_URL }).error,
+    ).toBeDefined();
     expect(validate({ ...base, WEB_ORIGINS: 'localhost:3000' }).error).toBeDefined();
     expect(
       validate({ ...base, WEB_ORIGINS: 'http://localhost:3000, https://ejemplo.bo' }).error,

@@ -20,6 +20,15 @@
 
 ## Estado
 
+- **Seis hallazgos restantes de la auditoría (2026-12-23, Claude Code en Windows; as_of_sha base `d0a059d` = `main` con el PR #2 fusionado con squash y CI 3/3 en verde; rama `fix/auditoria-grupo-2`; stage, commit, push y PR hacia `main` autorizados el 2026-12-24):**
+  - AUD-10 y AUD-12: el bloqueo de 5 fallos se cuenta por usuario y conexión, igual si el usuario no existe; tope de 100 fallos por usuario entre todas las conexiones. Cambia ADR-012, confirmado por el propietario el 2026-12-24.
+  - AUD-11: cambiar la contraseña olvida las demás conexiones conocidas.
+  - AUD-03: los límites por origen agrupan IPv6 por /64; 30 intentos fallidos por hora sobre un mismo nombre lo frenan. **No se hizo** el tope global de reservas sin pagar que sugería el informe: un atacante podría llenarlo y cerrar la reserva a todos.
+  - AUD-08: 75 000 tokens al día por visitante (`ASSISTANT_VISITOR_TOKEN_BUDGET`) y reserva del gasto antes de llamar a la IA.
+  - AUD-15: `NODE_ENV` es obligatoria; sin ella la API no arranca. **Comprobar el `.env` de cada equipo y del VPS antes de actualizar.**
+  - Migración nueva `1766300000000` (`AddAttemptScopes`).
+  - **Validaciones ejecutadas:** build, lint, typecheck y prettier PASS; unitarias API 203/203 y web 43/43; integración completa 399/399. E2E con `next start`: escritorio 60 + 1 omitida; celular 60 y 1 fallo intermitente ya existente en `assistant.e2e.ts` (clic antes de que la página responda), corregido en la prueba y repetido 5 veces en cada tamaño.
+  - **No ejecutado:** la E2E completa otra vez tras ese ajuste; E2E con `next dev`; CI de esta rama; IPv6 y `NODE_ENV` en el VPS. En el VPS faltan 5 migraciones (17659…17663).
 - **Nueve fallos de la auditoría y de la revisión del PR (2026-12-23, Claude Code en Windows; as_of_sha base `1b89993`; rama local `fix/auditoria-grupo-1` en `C:\dev\sistema-dental-auditoria`; stage, commit y push a `feat/whatsapp-bot` autorizados el 2026-12-23):**
   - Chat web: cerrarlo mientras carga ya no lo deja bloqueado.
   - AUD-14: el comprobante aceptado quita el plazo de la cita; el vencimiento simultáneo ya no la cancela.

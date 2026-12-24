@@ -29,6 +29,13 @@
 2. STAGE, COMMIT y PUSH a `feat/whatsapp-bot` del fork: autorizados el 2026-12-23. Pendiente: confirmar el CI y, con autorización separada, aprobar el PR #2 y fusionarlo (squash) en `main`. DEPLOY aparte: exige 4 migraciones (17659…17662).
 3. Quedan de la auditoría: AUD-03, 08, 10, 11, 12, 15 y los textos legales de AUD-04.
 
+## Sesión 2026-12-23 (segunda parte)
+
+1. PR #2 aprobado y fusionado con squash en `main` (`d0a059d`), autorizado por el propietario; CI de `main` 3/3 en verde. Sustituye a los pendientes de la sesión anterior.
+2. Corregidos en local AUD-03, 08, 10, 11, 12 y 15 en `fix/auditoria-grupo-2` (ver `STATUS.md`). STAGE, COMMIT, PUSH y PR hacia `main` autorizados el 2026-12-24. Pendiente: CI, aprobación de otra persona con permiso de escritura y autorización para fusionar.
+3. Bloqueo por usuario y conexión (ADR-012): confirmado por el propietario el 2026-12-24. De la auditoría quedan los textos legales de AUD-04.
+4. DEPLOY: exige 5 migraciones (17659…17663) y `NODE_ENV=production` en el servidor.
+
 ## Última sesión (2026-11-30)
 
 1. Re-verificado Git: `05308de` versionado y subido por la desarrolladora; PR #1 existe en `upstream`.

@@ -161,7 +161,7 @@ export class WhatsappService {
         await this.client.sendText(to, MSG_TOO_LONG);
         return;
       }
-      const reply = await this.assistant.handle(this.sessions.get(to), text);
+      const reply = await this.assistant.handle(this.sessions.get(to), text, `whatsapp:${to}`);
       this.sessions.delete(to);
       remember(this.sessions, to, SENDERS_MAX, reply.sessionId);
       const { messages, cards } = toWhatsappMessages(reply, this.options.publicWebUrl, {

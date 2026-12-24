@@ -3,6 +3,8 @@ import {
   LOOKUP_BLOCK_MINUTES,
   LOOKUP_MAX_FAILURES,
   LOOKUP_WINDOW_MINUTES,
+  firstWordKey,
+  nameKey,
   type AppointmentStatus,
   type PublicAppointmentSummary,
   type PublicLookupRequest,
@@ -16,6 +18,19 @@ const NOT_FOUND = 'No encontramos consultas con esos datos. Revisa tu nombre y t
 export const BLOCKED = `Demasiados intentos. Espera ${LOOKUP_BLOCK_MINUTES} minutos o escríbenos por WhatsApp.`;
 const RESULT_LIMIT = 50;
 const RETENTION_HOURS = 24;
+
+/**
+ * Tope por nombre buscado, desde cualquier origen (AUD-03): frena a quien prueba celulares de una
+ * persona cambiando de IP. Es alto a propósito: nadie se equivoca tantas veces de buena fe.
+ */
+export const LOOKUP_NAME_MAX_FAILURES = 30;
+export const LOOKUP_NAME_WINDOW_MINUTES = 60;
+
+/** Quién intenta (hash del origen) y a quién busca (hash del nombre, si se pudo leer). */
+export interface AttemptScope {
+  origin: string;
+  name: string | null;
+}
 
 interface Row {
   starts_at: Date;
@@ -33,7 +48,8 @@ interface Row {
  * Protección contra adivinar datos: 5 intentos sin resultado en 10 minutos desde el mismo
  * origen bloquean 15 minutos. El origen se guarda como hash. Mientras dura el bloqueo no se
  * consulta nada ni se extiende. Todo corre bajo un candado por origen para que varios
- * intentos simultáneos no se salten el límite.
+ * intentos simultáneos no se salten el límite. Además hay un tope por nombre buscado, sea cual
+ * sea el origen (`LOOKUP_NAME_MAX_FAILURES`).
  */
 @Injectable()
 export class PublicLookupService {
@@ -46,21 +62,21 @@ export class PublicLookupService {
     input: PublicLookupRequest,
     ctx: RequestContext,
   ): Promise<PublicAppointmentSummary[]> {
-    const origin = this.originOf(ctx);
+    const scope = this.scopeOf(this.originOf(ctx), input.firstName, input.firstSurname);
     // Se decide dentro de la transacción, pero el error se lanza DESPUÉS de confirmarla: si se
     // lanzara adentro, se desharía el registro del intento fallido y el límite nunca se alcanzaría.
     const outcome = await this.dataSource.transaction(
       async (manager): Promise<'blocked' | 'not_found' | PublicAppointmentSummary[]> => {
-        if (await this.lockAndCheckBlocked(manager, origin)) {
+        if (await this.lockAndCheckBlocked(manager, scope)) {
           return 'blocked';
         }
 
         const rows = await this.find(manager, input);
         if (rows.length > 0) {
-          await this.registerAttempt(manager, origin, true);
+          await this.registerAttempt(manager, scope, true);
           return rows.map(toSummary);
         }
-        await this.registerFailure(manager, origin, ctx);
+        await this.registerFailure(manager, scope, ctx);
         return 'not_found';
       },
     );
@@ -73,28 +89,58 @@ export class PublicLookupService {
     return outcome;
   }
 
-  /** Origen del intento (hash de la IP). Lo comparten «Mis consultas» y la reserva de quien vuelve. */
+  /** Origen del intento (hash de la IP o de su bloque IPv6). Lo comparten «Mis consultas» y la reserva de quien vuelve. */
   originOf(ctx: RequestContext): string {
-    return this.audit.hashIp(ctx.ip) ?? 'desconocido';
+    return this.audit.originHash(ctx.ip);
   }
 
   /** Origen de una reserva por WhatsApp (V-36): hash del número que escribe, que Meta autentica. */
   originOfWhatsapp(dialCode: string, phone: string): string {
-    return this.originOf({ ip: `whatsapp:${dialCode}${phone}` });
+    return this.audit.hashValue(`whatsapp:${dialCode}${phone}`);
+  }
+
+  /** Suma al origen el nombre buscado: primer nombre + primer apellido, sin tildes ni mayúsculas. */
+  scopeOf(origin: string, names: string, firstSurname: string): AttemptScope {
+    const first = firstWordKey(names);
+    const surname = nameKey(firstSurname);
+    return {
+      origin,
+      name: first && surname ? this.audit.hashValue(`nombre:${first}|${surname}`) : null,
+    };
   }
 
   /**
-   * Toma el candado del origen hasta el final de la transacción `manager` y dice si está
-   * bloqueado. Lo usa también la reserva «ya estoy registrado» (RF-09 compartido).
+   * Toma los candados del origen y del nombre hasta el final de la transacción `manager` y dice
+   * si alguno está bloqueado. Lo usa también la reserva «ya estoy registrado» (RF-09 compartido).
    */
-  async lockAndCheckBlocked(manager: EntityManager, origin: string): Promise<boolean> {
-    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [origin]);
+  async lockAndCheckBlocked(manager: EntityManager, scope: AttemptScope): Promise<boolean> {
+    // Siempre en este orden (origen y luego nombre) para que dos peticiones no se esperen entre sí.
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [scope.origin]);
+    if (scope.name) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [scope.name]);
+    }
     const [blocked] = await manager.query<{ until: Date | null }[]>(
       `SELECT max(blocked_until) AS until FROM public_lookup_attempt
         WHERE origin_hash = $1 AND blocked_until > now()`,
-      [origin],
+      [scope.origin],
     );
-    return Boolean(blocked?.until);
+    return (
+      Boolean(blocked?.until) ||
+      (await this.nameFailures(manager, scope)) >= LOOKUP_NAME_MAX_FAILURES
+    );
+  }
+
+  private async nameFailures(manager: EntityManager, scope: AttemptScope): Promise<number> {
+    if (!scope.name) {
+      return 0;
+    }
+    const [recent] = await manager.query<{ failures: string }[]>(
+      `SELECT count(*) AS failures FROM public_lookup_attempt
+        WHERE name_hash = $1 AND successful = false
+          AND attempted_at >= now() - make_interval(mins => $2::int)`,
+      [scope.name, LOOKUP_NAME_WINDOW_MINUTES],
+    );
+    return Number(recent?.failures ?? 0);
   }
 
   /** Regla de V-27 (`patient-lookup.ts`). Datos que no sirven para buscar = sin resultados. */
@@ -118,7 +164,7 @@ export class PublicLookupService {
 
   private async registerAttempt(
     manager: EntityManager,
-    origin: string,
+    scope: AttemptScope,
     successful: boolean,
     blockedUntilNow = false,
   ): Promise<void> {
@@ -128,29 +174,30 @@ export class PublicLookupService {
       [RETENTION_HOURS],
     );
     await manager.query(
-      `INSERT INTO public_lookup_attempt (origin_hash, successful, blocked_until)
-       VALUES ($1, $2, CASE WHEN $3::boolean
-                            THEN now() + make_interval(mins => $4::int) END)`,
-      [origin, successful, blockedUntilNow, LOOKUP_BLOCK_MINUTES],
+      `INSERT INTO public_lookup_attempt (origin_hash, name_hash, successful, blocked_until)
+       VALUES ($1, $2, $3, CASE WHEN $4::boolean
+                                THEN now() + make_interval(mins => $5::int) END)`,
+      [scope.origin, scope.name, successful, blockedUntilNow, LOOKUP_BLOCK_MINUTES],
     );
   }
 
   /** Registra un intento fallido y, si llega al límite, bloquea el origen (y lo audita). */
   async registerFailure(
     manager: EntityManager,
-    origin: string,
+    scope: AttemptScope,
     ctx: RequestContext,
   ): Promise<void> {
     const [recent] = await manager.query<{ failures: string }[]>(
       `SELECT count(*) AS failures FROM public_lookup_attempt
         WHERE origin_hash = $1 AND successful = false
           AND attempted_at >= now() - make_interval(mins => $2::int)`,
-      [origin, LOOKUP_WINDOW_MINUTES],
+      [scope.origin, LOOKUP_WINDOW_MINUTES],
     );
     // Con este intento ya suman los fallos de la ventana.
     const reachesLimit = Number(recent?.failures ?? 0) + 1 >= LOOKUP_MAX_FAILURES;
-    await this.registerAttempt(manager, origin, false, reachesLimit);
-    if (reachesLimit) {
+    await this.registerAttempt(manager, scope, false, reachesLimit);
+    const nameReachesLimit = (await this.nameFailures(manager, scope)) === LOOKUP_NAME_MAX_FAILURES;
+    if (reachesLimit || nameReachesLimit) {
       await this.audit.record(
         {
           actorKind: 'anonymous',

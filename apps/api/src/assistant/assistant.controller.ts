@@ -1,11 +1,13 @@
-import { Body, Controller, Get, Header, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
 import {
   ASSISTANT_MAX_MESSAGE_CHARS,
   ASSISTANT_NOTICE,
   type AssistantReply,
   type AssistantStatus,
 } from '@sistema-dental/contracts';
+import type { Request } from 'express';
 import { Public } from '../auth/auth.decorators';
+import { originKey } from '../common/origin-key';
 import { AssistantMessageDto } from './assistant.dto';
 import { AssistantService } from './assistant.service';
 import { AssistantRateLimitGuard } from './rate-limit';
@@ -35,7 +37,7 @@ export class AssistantController {
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   @UseGuards(AssistantRateLimitGuard)
-  message(@Body() dto: AssistantMessageDto): Promise<AssistantReply> {
-    return this.assistant.handle(dto.sessionId, dto.text);
+  message(@Body() dto: AssistantMessageDto, @Req() req: Request): Promise<AssistantReply> {
+    return this.assistant.handle(dto.sessionId, dto.text, originKey(req.ip) ?? 'desconocida');
   }
 }

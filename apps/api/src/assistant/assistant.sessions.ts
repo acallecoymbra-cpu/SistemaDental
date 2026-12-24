@@ -80,14 +80,24 @@ export class SessionStore {
   }
 }
 
-/** Tokens (entrada + salida) gastados por día de La Paz; al agotarse, responde el chat por reglas. */
+/** Visitantes con gasto guardado, como máximo; al pasarlo se descartan los más antiguos. */
+const MAX_VISITORS = 20_000;
+
+/**
+ * Tokens (entrada + salida) gastados por día de La Paz, en total y por visitante; al agotarse
+ * cualquiera de los dos, responde el chat por reglas. Cada llamada reserva antes su costo estimado,
+ * para que varias a la vez no pasen todas con el mismo saldo: el tope se excede como mucho en una.
+ */
 export class DailyTokenBudget {
   private day = '';
   private used = 0;
+  /** Gasto del día (con lo reservado) por visitante. */
+  private readonly visitors = new Map<string, number>();
 
   constructor(
     private readonly limit: number,
     private readonly now: () => number = Date.now,
+    private readonly visitorLimit: number = limit,
   ) {}
 
   private roll(): void {
@@ -95,17 +105,47 @@ export class DailyTokenBudget {
     if (today !== this.day) {
       this.day = today;
       this.used = 0;
+      this.visitors.clear();
     }
   }
 
-  exhausted(): boolean {
+  exhausted(visitor: string): boolean {
     this.roll();
-    return this.used >= this.limit;
+    return this.used >= this.limit || (this.visitors.get(visitor) ?? 0) >= this.visitorLimit;
   }
 
-  add(tokens: number): void {
-    this.roll();
-    this.used += Math.max(0, tokens);
+  /**
+   * Reserva el costo estimado de una llamada. Devuelve la función que lo cambia por el gasto real,
+   * o `null` si ya no hay saldo.
+   */
+  reserve(visitor: string, estimate: number): ((spent: number) => void) | null {
+    if (this.exhausted(visitor)) {
+      return null;
+    }
+    const day = this.day;
+    this.charge(visitor, estimate);
+    let settled = false;
+    return (spent) => {
+      this.roll();
+      // Si cambió el día, la reserva ya se borró con el saldo de ayer.
+      if (!settled && this.day === day) {
+        this.charge(visitor, Math.max(0, spent) - estimate);
+      }
+      settled = true;
+    };
+  }
+
+  private charge(visitor: string, tokens: number): void {
+    this.used += tokens;
+    const total = (this.visitors.get(visitor) ?? 0) + tokens;
+    this.visitors.delete(visitor);
+    if (this.visitors.size >= MAX_VISITORS) {
+      const oldest = this.visitors.keys().next();
+      if (!oldest.done) {
+        this.visitors.delete(oldest.value);
+      }
+    }
+    this.visitors.set(visitor, total);
   }
 
   get spent(): number {

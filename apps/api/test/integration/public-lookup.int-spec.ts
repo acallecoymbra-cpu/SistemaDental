@@ -1,3 +1,7 @@
+import {
+  LOOKUP_NAME_MAX_FAILURES,
+  PublicLookupService,
+} from '../../src/appointments/public-lookup.service';
 import { startTestApp, TEST_WEB_ORIGIN, type TestApp } from './helpers';
 import { insertPatient } from './patient-fixtures';
 
@@ -264,6 +268,61 @@ describe('mis consultas (T-09, PostgreSQL real)', () => {
        VALUES (repeat('a', 64), false, now() + interval '10 minutes')`,
     );
     await lookup('Origen Distinto', '76300013').expect(200);
+  });
+
+  describe('cambiar de IP no evita el límite (AUD-03)', () => {
+    const from = (ip: string, firstName: string, firstSurname: string, phone: string) =>
+      ctx.app
+        .get(PublicLookupService)
+        .lookup({ firstName, firstSurname, phoneCountryCode: '591', phone }, { ip })
+        .then(
+          () => 200,
+          (error: { getStatus(): number }) => error.getStatus(),
+        );
+
+    it('todo el bloque IPv6 /64 cuenta como un mismo origen', async () => {
+      for (let i = 0; i < 5; i += 1) {
+        expect(await from(`2001:db8:5:5::${i + 1}`, `Nadie${i}`, 'Existe', '70000000')).toBe(404);
+      }
+      expect(await from('2001:db8:5:5:9:9:9:9', 'Otra', 'Persona', '70000000')).toBe(429);
+      expect(await from('2001:db8:5:6::1', 'Otra', 'Persona', '70000000')).toBe(404);
+    });
+
+    it('probar celulares de una persona desde muchas IP se frena por nombre', async () => {
+      const id = await patient('Buscada Persona', '76300099');
+      await appointment(id);
+      for (let i = 0; i < LOOKUP_NAME_MAX_FAILURES; i += 1) {
+        const phone = `7000${String(i).padStart(4, '0')}`;
+        expect(await from(`198.51.100.${i + 1}`, 'BUSCADA', 'Persona', phone)).toBe(404);
+      }
+      expect(await from('203.0.113.1', 'Buscada', 'Persona', '76300099')).toBe(429);
+      // La reserva «ya estoy registrado» comparte el freno
+      await ctx
+        .http()
+        .post('/api/v1/appointments')
+        .set('Origin', TEST_WEB_ORIGIN)
+        .send({
+          treatmentId,
+          startsAt: '2035-01-01T12:00:00.000Z',
+          patient: {
+            kind: 'returning',
+            firstName: 'Buscada',
+            firstSurname: 'Persona',
+            phoneCountryCode: '591',
+            phone: '76300099',
+            email: 'x@ejemplo.test',
+          },
+        })
+        .expect(429);
+      // Otros nombres no se ven afectados, y pasada la hora vuelve a funcionar
+      expect(await from('203.0.113.1', 'Otra', 'Persona', '76300099')).toBe(404);
+      await ctx.db.query(
+        `UPDATE public_lookup_attempt SET attempted_at = attempted_at - interval '61 minutes'`,
+      );
+      expect(await from('203.0.113.2', 'Buscada', 'Persona', '76300099')).toBe(200);
+      const rows = await ctx.db.query('SELECT * FROM public_lookup_attempt');
+      expect(JSON.stringify(rows).toLowerCase()).not.toContain('buscada');
+    });
   });
 
   it('varios intentos fallidos a la vez no se saltan el límite', async () => {
