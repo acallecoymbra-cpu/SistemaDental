@@ -96,6 +96,8 @@ test.describe('asistente con IA del chat (V-34)', () => {
     );
     await book.click();
     await expect(page).toHaveURL(/inicio=/);
+    // La página se carga entera: sin esperar, el clic puede llegar antes de que responda.
+    await page.waitForLoadState('networkidle');
 
     // Los datos del paciente, el pago y el comprobante siguen en el flujo de siempre.
     await answerRegistered(page, false);

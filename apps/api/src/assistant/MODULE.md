@@ -22,7 +22,7 @@ Cuerpo: `{ sessionId?: uuid v4, text: 1–500 caracteres }`, en lista blanca est
 
 1. **Reglas primero**, con el contexto del servidor (`buildChatContext` de contracts): urgencias y preguntas de diagnóstico o medicamentos se responden por reglas y **nunca** llegan al modelo.
 2. Al llegar a 20 turnos, la conversación pasa a WhatsApp y `/reservar` (`handoff`).
-3. Sin presupuesto del día → reglas.
+3. Sin presupuesto, del día o del visitante → reglas. Cada llamada al modelo reserva antes su costo estimado y luego lo cambia por el real: con varias a la vez, el tope se pasa como mucho en una (AUD-08).
 4. Se reemplazan correos, teléfonos, CI y números sueltos probables (`redact.ts`) y se neutralizan marcas que imiten al sistema; luego el bucle con el modelo: hasta 4 rondas, 3 llamadas por ronda, 20 s en total.
 5. Herramientas (`assistant.tools.ts`), **todas de lectura**: `listar_tratamientos`, `datos_consultorio`, `consultar_dias` (máx. 31 días, desde mañana), `consultar_horarios`, `mostrar_tratamientos` (máx. 3) y `mostrar_horario`. Validan cada argumento (claves permitidas, fechas reales, UUID, instantes ISO) y nunca lanzan: devuelven un error que el modelo lee.
 6. Las tarjetas las arma el servidor con `bookingPrefillHref`; `mostrar_horario` comprueba que el tratamiento esté activo y el horario siga libre. Máximo 4 tarjetas. El texto del modelo pasa por `sanitizeModelText` (sin caracteres de control ni de dirección, máx. 2000) y la web lo muestra como texto plano; la web también descarta enlaces que no sean `/reservar…` o `https://wa.me/…` (`isSafeAssistantHref`).
@@ -38,6 +38,7 @@ Cuerpo: `{ sessionId?: uuid v4, text: 1–500 caracteres }`, en lista blanca est
 | Tiempo por turno           | 20 s              | `ASSISTANT_TURN_TIMEOUT_MS`    |
 | Tokens de salida por pedido | 2048             | `ASSISTANT_MAX_OUTPUT_TOKENS`  |
 | Tokens por día (todo el sitio) | 300 000       | `ASSISTANT_DAILY_TOKEN_BUDGET` |
+| Tokens por día y visitante (IP o número de WhatsApp) | 75 000 | `ASSISTANT_VISITOR_TOKEN_BUDGET` |
 | Rondas / llamadas por ronda | 4 / 3            | fijo (`ASSISTANT_FIXED_LIMITS`) |
 | Conversaciones guardadas   | 500, 30 min sin uso | fijo                         |
 
@@ -46,7 +47,7 @@ Cuerpo: `{ sessionId?: uuid v4, text: 1–500 caracteres }`, en lista blanca est
 ## Limitaciones conocidas
 
 - **Todo en memoria del proceso:** conversaciones, límites por IP y presupuesto diario se pierden al reiniciar y no se comparten entre instancias. Aceptable con una sola instancia; con varias habría que moverlos a Redis o a la base.
-- **IP real:** el límite usa `req.ip`. Detrás de un proxy (incluido el de Next en `/api`), sin `TRUST_PROXY` todos los pacientes comparten la IP del proxy; con CGNAT de operadoras móviles, varios pacientes comparten IP real.
+- **IP real:** el límite usa `req.ip` (una IPv6 cuenta por su bloque /64). Detrás de un proxy (incluido el de Next en `/api`), sin `TRUST_PROXY` todos los pacientes comparten la IP del proxy; con CGNAT de operadoras móviles, varios pacientes comparten IP real.
 - La redacción es heurística: puede dejar pasar un dato raro o tapar un número que no era personal.
 
 ## Registros

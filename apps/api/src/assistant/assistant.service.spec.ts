@@ -15,11 +15,22 @@ const LIMITS = {
   maxUserTurns: 3,
 };
 
-function setup(options: { budget?: number; limits?: Partial<typeof LIMITS>; demo?: boolean } = {}) {
+function setup(
+  options: {
+    budget?: number;
+    visitorBudget?: number;
+    limits?: Partial<typeof LIMITS>;
+    demo?: boolean;
+  } = {},
+) {
   const fakes: Fakes = fakeServices();
   const llm = new ScriptedLlmProvider({ demo: options.demo });
-  const budget = new DailyTokenBudget(options.budget ?? 100_000, () => TODAY.getTime());
-  const service = new AssistantService(
+  const budget = new DailyTokenBudget(
+    options.budget ?? 100_000,
+    () => TODAY.getTime(),
+    options.visitorBudget,
+  );
+  const assistant = new AssistantService(
     llm,
     new AssistantToolbox(fakes.treatments, fakes.availability, fakes.clinic, () => TODAY),
     new SessionStore({ ttlMs: 60_000, maxSessions: 10 }),
@@ -29,6 +40,10 @@ function setup(options: { budget?: number; limits?: Partial<typeof LIMITS>; demo
     { ...LIMITS, ...options.limits },
     () => TODAY,
   );
+  const service = {
+    handle: (sessionId: string | undefined, text: string, visitor = 'visitante') =>
+      assistant.handle(sessionId, text, visitor),
+  };
   return { service, llm, fakes, budget };
 }
 
@@ -175,6 +190,37 @@ describe('AssistantService', () => {
       const res = await service.handle(undefined, '¿qué tratamientos hacen?');
       expect(res.mode).toBe('rules');
       expect(llm.requests).toHaveLength(1);
+    });
+
+    it('un visitante que gasta su parte pasa a reglas; los demás siguen con la IA (AUD-08)', async () => {
+      const { service, llm } = setup({ visitorBudget: 1000 });
+      llm.enqueue(
+        textResponse('Hola.', { inputTokens: 900, outputTokens: 200 }),
+        textResponse('Hola a ti.'),
+      );
+      await service.handle(undefined, 'hola', 'a');
+      expect((await service.handle(undefined, 'hola', 'a')).mode).toBe('rules');
+      expect((await service.handle(undefined, 'hola', 'b')).mode).toBe('ai');
+    });
+
+    it('varios mensajes a la vez no pasan todos con el mismo saldo (AUD-08)', async () => {
+      const { service, llm } = setup({ budget: 1000 });
+      llm.enqueue(...Array.from({ length: 5 }, () => textResponse('Hola.')));
+      const replies = await Promise.all(
+        Array.from({ length: 5 }, (_, i) => service.handle(undefined, 'hola', `v${i}`)),
+      );
+      expect(replies.filter((r) => r.mode === 'ai')).toHaveLength(1);
+      expect(llm.requests).toHaveLength(1);
+    });
+
+    it('si el proveedor falla se devuelve lo reservado; si se agota el tiempo, no', async () => {
+      const { service, llm, budget } = setup();
+      llm.enqueue(new LlmError('unavailable', 'x', 503));
+      await service.handle(undefined, 'hola');
+      expect(budget.spent).toBe(0);
+      llm.enqueue(new LlmError('timeout', 'x'));
+      await service.handle(undefined, 'hola');
+      expect(budget.spent).toBeGreaterThan(LIMITS.maxOutputTokens);
     });
 
     it('agotar las rondas de herramientas → reglas, y la memoria queda consistente', async () => {

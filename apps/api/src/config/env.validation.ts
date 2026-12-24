@@ -19,7 +19,14 @@ function whenWhatsapp(schema: Joi.StringSchema): Joi.AlternativesSchema {
 }
 
 export const envValidationSchema = Joi.object({
-  NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
+  /**
+   * Obligatoria (AUD-15): de ella dependen la cookie `Secure`, la interfaz donde escucha y la clave
+   * de los hashes. Si falta, es mejor no arrancar que arrancar con la seguridad de desarrollo.
+   */
+  NODE_ENV: Joi.string().valid('development', 'test', 'production').required().messages({
+    'any.required':
+      'Falta NODE_ENV: agrega NODE_ENV=development al .env de tu equipo, o NODE_ENV=production en el servidor.',
+  }),
   PORT: Joi.number().port().default(3001),
   DATABASE_URL: Joi.string()
     .uri({ scheme: ['postgres', 'postgresql'] })
@@ -71,6 +78,8 @@ export const envValidationSchema = Joi.object({
   ASSISTANT_LLM_EFFORT: Joi.string().valid('low', 'medium', 'high').default('low'),
   ASSISTANT_MAX_OUTPUT_TOKENS: Joi.number().integer().min(256).max(8192).default(2048),
   ASSISTANT_DAILY_TOKEN_BUDGET: Joi.number().integer().min(1000).default(300000),
+  /** Parte del presupuesto diario que puede gastar un mismo visitante (IP o número de WhatsApp). */
+  ASSISTANT_VISITOR_TOKEN_BUDGET: Joi.number().integer().min(1000).default(75000),
   ASSISTANT_RATE_PER_MINUTE: Joi.number().integer().min(1).max(120).default(10),
   ASSISTANT_RATE_PER_DAY: Joi.number().integer().min(1).max(5000).default(100),
   ASSISTANT_MAX_TURNS: Joi.number().integer().min(1).max(100).default(20),

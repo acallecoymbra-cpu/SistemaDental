@@ -213,8 +213,18 @@ describe('WhatsappService', () => {
     await service.idle();
     service.accept(webhook([textMsg('m2', '¿Y el precio?')]));
     await service.idle();
-    expect(assistant.handle).toHaveBeenNthCalledWith(1, undefined, '¿Qué tratamientos tienen?');
-    expect(assistant.handle).toHaveBeenNthCalledWith(2, reply().sessionId, '¿Y el precio?');
+    expect(assistant.handle).toHaveBeenNthCalledWith(
+      1,
+      undefined,
+      '¿Qué tratamientos tienen?',
+      `whatsapp:${PATIENT}`,
+    );
+    expect(assistant.handle).toHaveBeenNthCalledWith(
+      2,
+      reply().sessionId,
+      '¿Y el precio?',
+      `whatsapp:${PATIENT}`,
+    );
     expect(sent).toHaveLength(2);
     expect(sent.every((s) => s.to === PATIENT && s.body === 'Hola')).toBe(true);
     expect(mock.markRead).toHaveBeenCalledWith('m1');
@@ -381,7 +391,12 @@ describe('WhatsappService con reservas (V-36)', () => {
     );
     await service.idle();
     expect(assistant.handle).toHaveBeenCalledTimes(2);
-    expect(assistant.handle).toHaveBeenNthCalledWith(1, undefined, 'me sangra mucho la encía');
+    expect(assistant.handle).toHaveBeenNthCalledWith(
+      1,
+      undefined,
+      'me sangra mucho la encía',
+      `whatsapp:${PATIENT}`,
+    );
     // El flujo sigue abierto y recibe lo demás
     expect(booking.handle).toHaveBeenCalledTimes(2);
     expect(booking.handle).toHaveBeenLastCalledWith(PATIENT, { kind: 'text', text: 'Ana' });

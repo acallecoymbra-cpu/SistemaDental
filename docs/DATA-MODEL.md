@@ -101,8 +101,8 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 
 ### `public_lookup_attempt` — protección de CU-03 (RF-09)
 
-- `id uuid PK`; `origin_hash varchar NOT NULL`; `attempted_at timestamptz`; `successful boolean`; `blocked_until timestamptz?`.
-- Propuesta de almacenamiento temporal con retención mínima, sin datos identificables en claro; rate limiting distribuido (Redis o BD), según despliegue. Regla: 5 fallos en 10 minutos → 15 minutos de bloqueo.
+- `id uuid PK`; `origin_hash varchar NOT NULL`; `attempted_at timestamptz`; `successful boolean`; `blocked_until timestamptz?`; `name_hash varchar(64)?` (HMAC de primer nombre + primer apellido buscados; migración `AddAttemptScopes1766300000000`).
+- Propuesta de almacenamiento temporal con retención mínima, sin datos identificables en claro; rate limiting distribuido (Redis o BD), según despliegue. Regla: 5 fallos en 10 minutos → 15 minutos de bloqueo. Además, 30 fallos en 60 minutos sobre un mismo nombre, desde cualquier origen, frenan ese nombre (AUD-03). El origen es la IPv4 o el bloque IPv6 /64.
 
 ### `public_booking_origin` — límite de reservas web por origen (F7 · API6, C-02) 🆕 2026-12-06
 
@@ -116,8 +116,8 @@ Los campos `?` son opcionales; `PK`/`FK`/`UNIQUE` indican restricciones propuest
 
 ### `login_origin_failure` y `dentist_known_origin` — R-1 de F7 🆕 2026-12-07
 
-- `login_origin_failure`: `id uuid PK`; `origin_hash varchar(64)` (HMAC de la IP); `attempted_at timestamptz`. Diez fallos de login en 15 min desde un origen lo bloquean (429). Retención de 24 h.
-- `dentist_known_origin`: PK `(user_id FK dentist_user ON DELETE CASCADE, origin_hash)`; `last_success_at`. Desde estos orígenes (éxito en los últimos 30 días) no se aplica el bloqueo de la cuenta. Se borran si la cuenta se bloquea desde el cambio de contraseña.
+- `login_origin_failure`: `id uuid PK`; `origin_hash varchar(64)` (HMAC de la IPv4 o del bloque IPv6 /64); `account_hash varchar(64)?` (HMAC del usuario escrito, exista o no; migración `AddAttemptScopes1766300000000`; queda `NULL` al acertar); `attempted_at timestamptz`. Diez fallos de login en 15 min desde un origen lo bloquean (429); cinco sobre un mismo usuario bloquean a ese usuario en ese origen 15 min; cien sobre un usuario entre todos los orígenes lo bloquean para los no conocidos. Retención de 24 h.
+- `dentist_known_origin`: PK `(user_id FK dentist_user ON DELETE CASCADE, origin_hash)`; `last_success_at`. Desde estos orígenes (éxito en los últimos 30 días) no se aplica el bloqueo de la cuenta. Se borran si la cuenta se bloquea desde el cambio de contraseña; al cambiarla con éxito se borran todos menos el propio (AUD-11). `dentist_user.failed_attempts` y `locked_until` solo los usa ya el cambio de contraseña.
 - Migración `1765800000000-LoginOriginProtection`.
 
 ## Relaciones principales (modelo tentativo)

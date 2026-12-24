@@ -160,6 +160,7 @@ pnpm --filter @sistema-dental/api migration:revert   # deshacer la última (solo
 | `failed to connect to the docker API` | Abre Docker Desktop, espera a que diga que está listo y repite `pnpm db:up` |
 | La API dice `Unable to connect to the database` | Docker Desktop cerrado o base apagada: `pnpm db:up` |
 | `Config validation error: "WEB_ORIGINS" is required` (u otra variable) | Falta en tu `.env`: compáralo con `.env.example` |
+| `Falta NODE_ENV` | Agrega `NODE_ENV=development` a tu `.env` (obligatoria desde el 2026-12-23; en el servidor, `production`) |
 | `relation "..." does not exist` | Faltan migraciones: `pnpm build` y `pnpm db:migrate` |
 | `node -v` muestra otra versión | `nvm use 24` |
 | El panel vuelve siempre al login | Revisa que `COOKIE_SECURE=false` en tu `.env` (en local no hay HTTPS) |

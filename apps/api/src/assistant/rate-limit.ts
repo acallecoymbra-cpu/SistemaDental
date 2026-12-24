@@ -8,9 +8,10 @@ import {
 } from '@nestjs/common';
 import { todayInClinicTimeZone } from '@sistema-dental/contracts';
 import type { Request } from 'express';
+import { originKey } from '../common/origin-key';
 
 /**
- * Límite de mensajes al asistente por IP (V-34): N por minuto y M por día de La Paz.
+ * Límite de mensajes al asistente por IP, o por bloque IPv6 /64 (V-34): N por minuto y M por día de La Paz.
  *
  * En memoria, sin dependencias nuevas: la API no usa `@nestjs/throttler`, los límites que ya
  * existen guardan intentos en tablas (eso pediría una migración, fuera del alcance del
@@ -84,7 +85,7 @@ export class AssistantRateLimitGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
-    const exceeded = this.limiter.hit(req.ip ?? 'desconocida');
+    const exceeded = this.limiter.hit(originKey(req.ip) ?? 'desconocida');
     if (exceeded === 'minute') {
       throw new HttpException(
         'Enviaste muchos mensajes seguidos. Espera un minuto e inténtalo de nuevo.',

@@ -49,15 +49,31 @@ describe('DailyTokenBudget', () => {
   it('se agota y se reinicia al día siguiente de La Paz', () => {
     let now = Date.parse('2026-12-16T15:00:00Z');
     const budget = new DailyTokenBudget(100, () => now);
-    budget.add(120);
-    expect(budget.exhausted()).toBe(true);
+    budget.reserve('a', 50)!(120);
+    expect(budget.spent).toBe(120);
+    expect(budget.exhausted('a')).toBe(true);
+    expect(budget.reserve('b', 1)).toBeNull();
     now = Date.parse('2026-12-17T05:00:00Z');
-    expect(budget.exhausted()).toBe(false);
+    expect(budget.exhausted('a')).toBe(false);
+  });
+
+  it('una reserva de ayer no altera el saldo de hoy, ni se liquida dos veces', () => {
+    let now = Date.parse('2026-12-16T15:00:00Z');
+    const budget = new DailyTokenBudget(100, () => now);
+    const twice = budget.reserve('a', 50)!;
+    twice(10);
+    twice(10);
+    expect(budget.spent).toBe(10);
+    const late = budget.reserve('a', 50)!;
+    now = Date.parse('2026-12-17T05:00:00Z');
+    late(80);
+    expect(budget.spent).toBe(0);
   });
 });
 
 describe('configuración del asistente', () => {
   const base = {
+    NODE_ENV: 'development',
     DATABASE_URL: 'postgres://u:p@localhost:5432/db',
     WEB_ORIGINS: 'http://localhost:3000',
   };

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
+import { originKey } from '../common/origin-key';
 import { AuditActorKind, AuditLog } from './audit-log.entity';
 
 /** Datos de la petición que se guardan en la auditoría (sin cuerpo ni cabeceras). */
@@ -37,7 +38,18 @@ export class AuditService {
   }
 
   hashIp(ip: string | undefined): string | null {
-    return ip ? createHmac('sha256', this.ipSalt).update(ip).digest('hex') : null;
+    return ip ? this.hashValue(ip) : null;
+  }
+
+  /** HMAC de un dato que solo se necesita comparar (usuario escrito, nombre buscado, número). */
+  hashValue(value: string): string {
+    return createHmac('sha256', this.ipSalt).update(value).digest('hex');
+  }
+
+  /** Origen para los límites: hash de la IPv4 o del bloque IPv6 /64 (ver `originKey`). */
+  originHash(ip: string | undefined): string {
+    const key = originKey(ip);
+    return key ? this.hashValue(key) : 'desconocido';
   }
 
   /** Inserta un registro; usar el `manager` de la transacción cuando la acción es transaccional. */

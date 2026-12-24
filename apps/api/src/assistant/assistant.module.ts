@@ -81,7 +81,11 @@ export const ASSISTANT_FIXED_LIMITS = {
             ttlMs: ASSISTANT_FIXED_LIMITS.sessionTtlMs,
             maxSessions: ASSISTANT_FIXED_LIMITS.maxSessions,
           }),
-          new DailyTokenBudget(Number(config.get('ASSISTANT_DAILY_TOKEN_BUDGET') ?? 300_000)),
+          new DailyTokenBudget(
+            Number(config.get('ASSISTANT_DAILY_TOKEN_BUDGET') ?? 300_000),
+            Date.now,
+            Number(config.get('ASSISTANT_VISITOR_TOKEN_BUDGET') ?? 75_000),
+          ),
           treatments,
           clinic,
           {

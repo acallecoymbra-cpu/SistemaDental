@@ -29,6 +29,12 @@ export const SESSION_RETENTION_DAYS = 30;
 export const LOGIN_ORIGIN_MAX_FAILURES = 10;
 export const LOGIN_ORIGIN_WINDOW_MINUTES = 15;
 const LOGIN_ORIGIN_RETENTION_HOURS = 24;
+/**
+ * Fallos sobre un mismo usuario, sumando todos los orígenes, que lo bloquean para los orígenes no
+ * conocidos. El bloqueo de 5 es por usuario y origen (AUD-12); este frena a quien reparte los
+ * intentos entre muchas IP: hacen falta 20 conexiones distintas para alcanzarlo.
+ */
+export const LOGIN_ACCOUNT_MAX_FAILURES = 100;
 /** Días que un origen con login exitoso no queda sujeto al bloqueo de la cuenta. */
 export const KNOWN_ORIGIN_DAYS = 30;
 
@@ -72,12 +78,14 @@ export class AuthService {
   }
 
   /**
-   * Login con dos defensas (R-1 de la revisión F7):
+   * Login con tres defensas (R-1 de la revisión F7; AUD-10 y AUD-12 de la auditoría 2026-12-22):
    * - Límite por origen (hash de la IP): LOGIN_ORIGIN_MAX_FAILURES fallos en
    *   LOGIN_ORIGIN_WINDOW_MINUTES bloquean ese origen, sea cual sea la cuenta.
-   * - Bloqueo de la cuenta (5 fallos → 15 min), que NO se aplica desde un origen en el que el
-   *   dentista ya inició sesión con éxito en los últimos KNOWN_ORIGIN_DAYS días. Así un tercero
-   *   no puede dejarlo fuera; ese origen conocido sigue sujeto al límite por origen.
+   * - Bloqueo del usuario en ese origen (RF-13: 5 fallos → 15 min). Un tercero solo se bloquea a
+   *   sí mismo. Cuenta igual si el usuario no existe: la respuesta no lo revela.
+   * - Tope del usuario entre todos los orígenes (LOGIN_ACCOUNT_MAX_FAILURES).
+   * Los dos últimos, y el bloqueo de la cuenta por el cambio de contraseña, NO se aplican desde un
+   * origen en el que el dentista inició sesión en los últimos KNOWN_ORIGIN_DAYS días.
    */
   private loginTransaction(
     username: string,
@@ -90,7 +98,8 @@ export class AuthService {
     | { kind: 'origin_blocked' }
   > {
     return this.dataSource.transaction(async (manager) => {
-      const origin = this.audit.hashIp(ctx.ip) ?? 'desconocido';
+      const origin = this.audit.originHash(ctx.ip);
+      const account = this.accountHash(username);
       // Candado por origen: varios intentos simultáneos no se saltan el límite.
       await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`login:${origin}`]);
       const [recent] = await manager.query<{ failures: string }[]>(
@@ -101,6 +110,8 @@ export class AuthService {
       if (Number(recent?.failures ?? 0) >= LOGIN_ORIGIN_MAX_FAILURES) {
         return { kind: 'origin_blocked' as const };
       }
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`login:${account}`]);
+      const failures = await this.accountFailures(manager, account, origin);
 
       const user = await manager
         .getRepository(DentistUser)
@@ -110,31 +121,23 @@ export class AuthService {
         .setLock('pessimistic_write')
         .getOne();
 
-      if (!user || !user.active) {
-        await verifyPassword(await dummyPasswordHash(), password);
-        await this.registerOriginFailure(manager, origin, ctx);
-        await this.audit.record(
-          { actorKind: 'anonymous', entityType: 'dentist_user', action: 'login_failed' },
-          ctx,
-          manager,
-        );
-        return { kind: 'invalid' as const };
-      }
-
       const now = this.now();
-      const accountLocked = Boolean(user.lockedUntil && user.lockedUntil > now);
-      const [known] = await manager.query<unknown[]>(
+      const accountLocked = Boolean(user?.active && user.lockedUntil && user.lockedUntil > now);
+      const known = await manager.query<unknown[]>(
         `SELECT 1 FROM dentist_known_origin
-          WHERE user_id = $1 AND origin_hash = $2
+          WHERE user_id = $1::uuid AND origin_hash = $2
             AND last_success_at >= now() - make_interval(days => $3::int)`,
-        [user.id, origin, KNOWN_ORIGIN_DAYS],
+        [user?.active ? user.id : null, origin, KNOWN_ORIGIN_DAYS],
       );
-      if (accountLocked && !known) {
+      if (
+        known.length === 0 &&
+        (accountLocked || failures.locksOrigin || failures.everywhere >= LOGIN_ACCOUNT_MAX_FAILURES)
+      ) {
         await this.audit.record(
           {
             actorKind: 'anonymous',
             entityType: 'dentist_user',
-            entityId: user.id,
+            entityId: user?.active ? user.id : null,
             action: 'login_blocked',
           },
           ctx,
@@ -143,16 +146,21 @@ export class AuthService {
         return { kind: 'locked' as const };
       }
 
+      if (!user || !user.active) {
+        await verifyPassword(await dummyPasswordHash(), password);
+        await this.registerOriginFailure(manager, origin, account, ctx);
+        await this.audit.record(
+          { actorKind: 'anonymous', entityType: 'dentist_user', action: 'login_failed' },
+          ctx,
+          manager,
+        );
+        return { kind: 'invalid' as const };
+      }
+
       if (!(await verifyPassword(user.passwordHash, password))) {
-        await this.registerOriginFailure(manager, origin, ctx);
-        const attempts = user.failedAttempts + 1;
-        const locks = attempts >= LOGIN_MAX_FAILED_ATTEMPTS;
-        await manager.update(DentistUser, user.id, {
-          failedAttempts: locks ? 0 : attempts,
-          lockedUntil: locks
-            ? new Date(now.getTime() + LOGIN_LOCK_MINUTES * MINUTE)
-            : user.lockedUntil,
-        });
+        await this.registerOriginFailure(manager, origin, account, ctx);
+        const attempts = failures.recentHere + 1;
+        const locks = known.length === 0 && attempts >= LOGIN_MAX_FAILED_ATTEMPTS;
         await this.audit.record(
           {
             actorKind: 'anonymous',
@@ -174,6 +182,7 @@ export class AuthService {
         failedAttempts: 0,
         lockedUntil: accountLocked ? user.lockedUntil : null,
       });
+      await this.forgetAccountFailures(manager, account, origin);
       await manager.query(
         `INSERT INTO dentist_known_origin (user_id, origin_hash) VALUES ($1, $2)
          ON CONFLICT (user_id, origin_hash) DO UPDATE SET last_success_at = now()`,
@@ -210,10 +219,61 @@ export class AuthService {
     });
   }
 
+  /** Hash del usuario escrito, exista o no, con la misma comparación sin mayúsculas del login. */
+  private accountHash(username: string): string {
+    return this.audit.hashValue(`usuario:${username.toLowerCase()}`);
+  }
+
+  /**
+   * Fallos sobre un usuario. `locksOrigin`: hubo LOGIN_MAX_FAILED_ATTEMPTS desde este origen y el
+   * último fue hace menos de LOGIN_LOCK_MINUTES (los intentos bloqueados no se registran, así que
+   * el bloqueo dura completo y no se alarga).
+   */
+  private async accountFailures(
+    manager: EntityManager,
+    account: string,
+    origin: string,
+  ): Promise<{ locksOrigin: boolean; recentHere: number; everywhere: number }> {
+    const [row] = await manager.query<{ streak: string; recent: string; everywhere: string }[]>(
+      `WITH here AS (
+         SELECT attempted_at, max(attempted_at) OVER () AS last FROM login_origin_failure
+          WHERE account_hash = $1 AND origin_hash = $2
+       )
+       SELECT (SELECT count(*) FROM here
+                WHERE last >= now() - make_interval(mins => $3::int)
+                  AND attempted_at >= last - make_interval(mins => $3::int)) AS streak,
+              (SELECT count(*) FROM here
+                WHERE attempted_at >= now() - make_interval(mins => $3::int)) AS recent,
+              (SELECT count(*) FROM login_origin_failure
+                WHERE account_hash = $1
+                  AND attempted_at >= now() - make_interval(mins => $3::int)) AS everywhere`,
+      [account, origin, LOGIN_LOCK_MINUTES],
+    );
+    return {
+      locksOrigin: Number(row?.streak ?? 0) >= LOGIN_MAX_FAILED_ATTEMPTS,
+      recentHere: Number(row?.recent ?? 0),
+      everywhere: Number(row?.everywhere ?? 0),
+    };
+  }
+
+  /** Al acertar, reinicia la cuenta de fallos de este usuario aquí; el límite por origen sigue. */
+  private async forgetAccountFailures(
+    manager: EntityManager,
+    account: string,
+    origin: string,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE login_origin_failure SET account_hash = NULL
+        WHERE account_hash = $1 AND origin_hash = $2`,
+      [account, origin],
+    );
+  }
+
   /** Registra un login fallido del origen; al llegar al límite lo audita una vez. */
   private async registerOriginFailure(
     manager: EntityManager,
     origin: string,
+    account: string,
     ctx: RequestContext,
   ): Promise<void> {
     await manager.query(
@@ -221,7 +281,10 @@ export class AuthService {
         WHERE attempted_at < now() - make_interval(hours => $1::int)`,
       [LOGIN_ORIGIN_RETENTION_HOURS],
     );
-    await manager.query('INSERT INTO login_origin_failure (origin_hash) VALUES ($1)', [origin]);
+    await manager.query(
+      'INSERT INTO login_origin_failure (origin_hash, account_hash) VALUES ($1, $2)',
+      [origin, account],
+    );
     const [recent] = await manager.query<{ failures: string }[]>(
       `SELECT count(*) AS failures FROM login_origin_failure
         WHERE origin_hash = $1 AND attempted_at >= now() - make_interval(mins => $2::int)`,
@@ -294,10 +357,10 @@ export class AuthService {
   }
 
   /**
-   * Cambia la contraseña y cierra las demás sesiones abiertas del dentista.
+   * Cambia la contraseña, cierra las demás sesiones del dentista y olvida sus otras conexiones.
    *
    * Verificar la contraseña actual es otro camino para adivinarla (F7 · API2): comparte el
-   * contador y el bloqueo del login. Al llegar al tope se bloquea la cuenta y se cierran TODAS
+   * contador del login en ese origen. Al llegar al tope se bloquea la cuenta y se cierran TODAS
    * las sesiones, incluida la que intenta (quien la robó no sigue adentro). Como en el login,
    * el error se lanza después de confirmar la transacción para no deshacer el conteo.
    */
@@ -338,12 +401,15 @@ export class AuthService {
       if (user.lockedUntil && user.lockedUntil > now) {
         return 'locked' as const;
       }
+      const origin = this.audit.originHash(ctx.ip);
+      const account = this.accountHash(user.username);
 
       if (!(await verifyPassword(user.passwordHash, currentPassword))) {
-        const attempts = user.failedAttempts + 1;
+        const { recentHere } = await this.accountFailures(manager, account, origin);
+        const attempts = user.failedAttempts + recentHere + 1;
         const locks = attempts >= LOGIN_MAX_FAILED_ATTEMPTS;
         await manager.update(DentistUser, user.id, {
-          failedAttempts: locks ? 0 : attempts,
+          failedAttempts: locks ? 0 : user.failedAttempts + 1,
           lockedUntil: locks ? new Date(now.getTime() + LOGIN_LOCK_MINUTES * MINUTE) : null,
         });
         if (locks) {
@@ -377,6 +443,12 @@ export class AuthService {
         failedAttempts: 0,
         lockedUntil: null,
       });
+      await this.forgetAccountFailures(manager, account, origin);
+      // Quien entró con la contraseña anterior pierde la confianza de su conexión (AUD-11).
+      await manager.query(
+        'DELETE FROM dentist_known_origin WHERE user_id = $1 AND origin_hash <> $2',
+        [user.id, origin],
+      );
       await manager
         .createQueryBuilder()
         .update(AuthSession)

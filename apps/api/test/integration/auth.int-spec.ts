@@ -9,7 +9,11 @@ import {
 } from '@sistema-dental/contracts';
 import request from 'supertest';
 import type { DataSource } from 'typeorm';
-import { LOGIN_ORIGIN_MAX_FAILURES } from '../../src/auth/auth.service';
+import {
+  AuthService,
+  LOGIN_ACCOUNT_MAX_FAILURES,
+  LOGIN_ORIGIN_MAX_FAILURES,
+} from '../../src/auth/auth.service';
 import { createTestDataSource, resetTestDatabase, testDatabaseUrl } from './test-database';
 
 const WEB = 'http://localhost:3000';
@@ -162,15 +166,20 @@ describe('autenticación del dentista (B-04, PostgreSQL real)', () => {
       const blocked = await login().expect(429);
       expect(blocked.body.message).toContain('bloqueada');
 
-      const [user] = await db.query('SELECT locked_until FROM dentist_user WHERE id = $1', [
-        userId,
-      ]);
-      const minutes = (new Date(user.locked_until).getTime() - Date.now()) / 60_000;
-      expect(minutes).toBeGreaterThan(LOGIN_LOCK_MINUTES - 1);
-      expect(minutes).toBeLessThanOrEqual(LOGIN_LOCK_MINUTES);
-
+      // Un minuto antes sigue bloqueado, aunque los primeros fallos ya tengan más de 15 minutos.
+      const age = (minutes: number) =>
+        db.query(
+          `UPDATE login_origin_failure SET attempted_at = attempted_at - make_interval(mins => $1)`,
+          [minutes],
+        );
+      await db.query(
+        `UPDATE login_origin_failure SET attempted_at = attempted_at - interval '10 minutes'
+          WHERE id <> (SELECT id FROM login_origin_failure ORDER BY attempted_at DESC LIMIT 1)`,
+      );
+      await age(LOGIN_LOCK_MINUTES - 1);
+      await login().expect(429);
       // Pasado el bloqueo, vuelve a entrar.
-      await db.query(`UPDATE dentist_user SET locked_until = now() - interval '1 second'`);
+      await age(1);
       await login().expect(200);
     });
 
@@ -396,6 +405,90 @@ describe('autenticación del dentista (B-04, PostgreSQL real)', () => {
         await login(USERNAME, 'incorrecta').expect(401);
       }
       await login().expect(429);
+    });
+  });
+
+  describe('auditoría 2026-12-22: bloqueo por usuario y conexión', () => {
+    const from = (ip: string, username = USERNAME, password = 'incorrecta') =>
+      app
+        .get(AuthService)
+        .login(username, password, { ip })
+        .then(
+          () => 200,
+          (error: { getStatus(): number }) => error.getStatus(),
+        );
+
+    it('AUD-10: al sexto intento responde igual si el usuario existe o no', async () => {
+      const answers = async (username: string) => {
+        await db.query('DELETE FROM login_origin_failure');
+        const out: unknown[] = [];
+        for (let i = 0; i <= LOGIN_MAX_FAILED_ATTEMPTS; i++) {
+          const res = await login(username, 'incorrecta');
+          out.push([res.status, res.body.message]);
+        }
+        return out;
+      };
+      const real = await answers(USERNAME);
+      expect(real[LOGIN_MAX_FAILED_ATTEMPTS]).toEqual([429, expect.stringContaining('bloqueada')]);
+      expect(await answers('no-existe')).toEqual(real);
+    });
+
+    it('AUD-12: un tercero se bloquea a sí mismo, no a la doctora en una red nueva', async () => {
+      for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS; i++) {
+        expect(await from('198.51.100.1')).toBe(401);
+      }
+      expect(await from('198.51.100.1', USERNAME, PASSWORD)).toBe(429);
+      expect(await from('198.51.100.2', USERNAME, PASSWORD)).toBe(200);
+    });
+
+    it('AUD-03: cambiar de dirección dentro del mismo bloque IPv6 no evita el bloqueo', async () => {
+      for (let i = 0; i < LOGIN_MAX_FAILED_ATTEMPTS; i++) {
+        expect(await from(`2001:db8:1:1::${i + 1}`)).toBe(401);
+      }
+      expect(await from('2001:db8:1:1::ffff', USERNAME, PASSWORD)).toBe(429);
+      expect(await from('2001:db8:1:2::1', USERNAME, PASSWORD)).toBe(200);
+    });
+
+    it('repartir los intentos entre muchas conexiones también tiene tope; la conocida sigue entrando', async () => {
+      expect(await from('192.0.2.1', USERNAME, PASSWORD)).toBe(200);
+      expect(await from('192.0.2.9')).toBe(401);
+      await db.query(
+        `INSERT INTO login_origin_failure (origin_hash, account_hash)
+         SELECT 'red-' || n, f.account_hash
+           FROM login_origin_failure f, generate_series(1, $1::int) n`,
+        [LOGIN_ACCOUNT_MAX_FAILURES - 1],
+      );
+      expect(await from('192.0.2.50', USERNAME, PASSWORD)).toBe(429);
+      expect(await from('192.0.2.1', USERNAME, PASSWORD)).toBe(200);
+    });
+
+    it('AUD-11: cambiar la contraseña quita la confianza a las demás conexiones, no a la propia', async () => {
+      const cookie = sessionCookie(await login().expect(200));
+      expect(await from('203.0.113.5', USERNAME, PASSWORD)).toBe(200);
+      const known = async () =>
+        (await db.query('SELECT 1 FROM dentist_known_origin WHERE user_id = $1', [userId])).length;
+      expect(await known()).toBe(2);
+      await http()
+        .post('/api/v1/auth/change-password')
+        .set('Origin', WEB)
+        .set('Cookie', cookie)
+        .send({ currentPassword: PASSWORD, newPassword: 'nueva-clave-segura-2026' })
+        .expect(204);
+      expect(await known()).toBe(1);
+      // La que queda es la de quien la cambió: entra aunque la cuenta esté bloqueada.
+      await db.query(
+        `UPDATE dentist_user SET locked_until = now() + interval '10 minutes' WHERE id = $1`,
+        [userId],
+      );
+      await login(USERNAME, 'nueva-clave-segura-2026').expect(200);
+      expect(await from('203.0.113.5', USERNAME, 'nueva-clave-segura-2026')).toBe(429);
+    });
+
+    it('guarda el usuario escrito solo como hash', async () => {
+      await login('usuario-secreto', 'incorrecta').expect(401);
+      const rows = await db.query('SELECT * FROM login_origin_failure');
+      expect(rows[0].account_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(rows)).not.toContain('usuario-secreto');
     });
   });
 

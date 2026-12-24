@@ -36,7 +36,7 @@ import {
 } from '../patients/patients.service';
 import { AppointmentHoldsService, HOLD_EXPIRED_REASON } from './appointment-holds.service';
 import { PublicBookingLimitsService } from './public-booking-limits.service';
-import { BLOCKED, PublicLookupService } from './public-lookup.service';
+import { BLOCKED, PublicLookupService, type AttemptScope } from './public-lookup.service';
 import type { Patient } from '../patients/patient.entity';
 import type { CreatePublicBookingDto, SubmitPaymentProofDto } from './booking.dto';
 
@@ -171,10 +171,14 @@ export class AppointmentsService {
     input: WhatsappBookingRequest,
     ctx: RequestContext,
   ): Promise<PublicBooking> {
-    const { phoneCountryCode, phone } = input.patient;
-    const origin = this.lookups.originOfWhatsapp(phoneCountryCode, phone);
+    const { phoneCountryCode, phone, givenNames, firstSurname } = input.patient;
+    const scope = this.lookups.scopeOf(
+      this.lookups.originOfWhatsapp(phoneCountryCode, phone),
+      givenNames,
+      firstSurname,
+    );
     return this.run(ctx, (manager) =>
-      this.bookWithinLimits(manager, origin, ctx, () =>
+      this.bookWithinLimits(manager, scope, ctx, () =>
         this.insertBooking(manager, input, ctx, 'whatsapp', null, () =>
           this.patients.findOrCreateForWhatsapp(manager, input.patient),
         ),
@@ -231,7 +235,12 @@ export class AppointmentsService {
   ): Promise<BookOutcome> {
     const patient = dto.patient as unknown as BookingPatientRequest;
     const contactEmail = patient.kind === 'returning' ? patient.email : null;
-    return this.bookWithinLimits(manager, this.lookups.originOf(ctx), ctx, async () => {
+    const scope = this.lookups.scopeOf(
+      this.lookups.originOf(ctx),
+      patient.kind === 'returning' ? patient.firstName : patient.givenNames,
+      patient.firstSurname,
+    );
+    return this.bookWithinLimits(manager, scope, ctx, async () => {
       const created = await this.insertBooking(manager, dto, ctx, 'web', contactEmail, () =>
         this.patients.findOrCreateForBooking(manager, patient),
       );
@@ -245,26 +254,26 @@ export class AppointmentsService {
   /** Reserva con los topes y el límite de intentos del `origin` (IP o número de WhatsApp). */
   private async bookWithinLimits(
     manager: EntityManager,
-    origin: string,
+    scope: AttemptScope,
     ctx: RequestContext,
     insert: () => Promise<PublicBooking & { patientName: string }>,
   ): Promise<BookOutcome> {
     // La reserva, de quien vuelve o de alguien nuevo, comparte el límite de intentos de «Mis
     // consultas» (RF-09): mismo origen, mismo candado y mismo bloqueo.
-    if (await this.lookups.lockAndCheckBlocked(manager, origin)) {
+    if (await this.lookups.lockAndCheckBlocked(manager, scope)) {
       return new HttpException(BLOCKED, HttpStatus.TOO_MANY_REQUESTS);
     }
     // Antes de crear al paciente: un origen que abusa no deja registros basura (F7 · API6).
-    await this.bookingLimits.assertWithinLimits(manager, origin);
+    await this.bookingLimits.assertWithinLimits(manager, scope.origin);
 
     try {
       const created = await insert();
-      await this.bookingLimits.record(manager, origin, created.id);
+      await this.bookingLimits.record(manager, scope.origin, created.id);
       return created;
     } catch (error) {
       if (error instanceof HttpException && COUNTED_REJECTIONS.includes(error.message)) {
         // Hasta aquí la transacción solo leyó: se confirma con el intento fallido registrado.
-        await this.lookups.registerFailure(manager, origin, ctx);
+        await this.lookups.registerFailure(manager, scope, ctx);
         return error;
       }
       throw error;
